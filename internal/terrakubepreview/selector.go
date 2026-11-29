@@ -9,16 +9,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 )
 
 const (
-	selectorName     = "terrakube-queue"
-	selectorRevision = "43d2caf35060bea2c9510e79ee9c0ed2df31d721"
+	selectorName       = "terrakube-queue"
+	selectorModulePath = "github.com/agoodkind/tofu-workflows/cmd/terrakube-queue"
+	buildRevisionKey   = "vcs.revision"
+	buildModifiedKey   = "vcs.modified"
+	cleanBuildValue    = "false"
 )
 
 var (
-	errSelector = errors.New("install the pinned terrakube-queue binary from a clean checkout")
+	errSelector = errors.New("install terrakube-preview and terrakube-queue built from the same clean revision with VCS metadata")
 	errDecision = errors.New("the root selector returned an invalid decision")
 )
 
@@ -36,20 +40,17 @@ func selectRoot(ctx context.Context, root, base, head string) (bool, error) {
 		return false, fmt.Errorf("open root selector: %w", err)
 	}
 
-	settings := make(map[string]string)
-
-	for _, setting := range info.Settings {
-		settings[setting.Key] = setting.Value
-	}
-
-	if info.Path != "github.com/agoodkind/tofu-workflows/cmd/terrakube-queue" ||
-		settings["vcs.revision"] != selectorRevision ||
-		settings["vcs.modified"] != "false" {
+	preview, ok := debug.ReadBuildInfo()
+	if !ok {
 		return false, errSelector
 	}
 
-	// The caller validates both 40-digit commit IDs. Root paths come from the fixed list below.
-	// #nosec G204 G702 -- The command uses a pinned binary and passes literal arguments without a shell.
+	if err := validateSelector(info, preview); err != nil {
+		return false, err
+	}
+
+	// Run the queue binary from the preview's build revision after validating its metadata.
+	// #nosec G204 G702 -- Validated binaries receive literal arguments without a shell.
 	cmd := exec.CommandContext(ctx, selectorBinary, "affected", ".", root, base, head)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_NO_REPLACE_OBJECTS=1"}
 	cmd.Stderr = os.Stderr
@@ -64,6 +65,41 @@ func selectRoot(ctx context.Context, root, base, head string) (bool, error) {
 	}
 
 	return value == "true", nil
+}
+
+func validateSelector(selector, preview *debug.BuildInfo) error {
+	if selector == nil || selector.Path != selectorModulePath {
+		return errSelector
+	}
+
+	expected := cleanBuildRevision(preview)
+	if expected == "" || cleanBuildRevision(selector) != expected {
+		return errSelector
+	}
+
+	return nil
+}
+
+func cleanBuildRevision(info *debug.BuildInfo) string {
+	if info == nil {
+		return ""
+	}
+
+	var revision, modified string
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case buildRevisionKey:
+			revision = setting.Value
+		case buildModifiedKey:
+			modified = setting.Value
+		}
+	}
+
+	if modified != cleanBuildValue {
+		return ""
+	}
+
+	return revision
 }
 
 func affectedWorkspaces(
