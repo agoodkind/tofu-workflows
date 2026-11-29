@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-func TestEnrollmentSelectsADeploymentFromTheVerifiedCommit(t *testing.T) {
-	const commit = "1234567890123456789012345678901234567890"
-	const catalog = `{
+const (
+	testEnrollmentCommit  = "1234567890123456789012345678901234567890"
+	testEnrollmentCatalog = `{
 		"version":1,
 		"apps":[{
 			"name":"search",
@@ -26,6 +26,21 @@ func TestEnrollmentSelectsADeploymentFromTheVerifiedCommit(t *testing.T) {
 		}]
 	}`
 
+	testEnrollmentQAWorkspace     = "search-qa-deploy"
+	testEnrollmentProdWorkspace   = "search-prod-deploy"
+	testEnrollmentQABranch        = "terrakube/search-qa"
+	testEnrollmentProdBranch      = "terrakube/search-prod"
+	testEnrollmentSelector        = "suburban/search-qa"
+	testEnrollmentService         = "search"
+	testEnrollmentDeployment      = "search-qa"
+	testEnrollmentEnabled         = `"enabled":true`
+	testEnrollmentDisabled        = `"enabled":false`
+	testEnrollmentShowCommand     = "show"
+	testEnrollmentObjectSeparator = ":"
+	testEnrollmentFilename        = ".github/terrakube/enrollments.json"
+)
+
+func TestEnrollmentSelectsADeploymentFromTheVerifiedCommit(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		workspace string
@@ -35,35 +50,35 @@ func TestEnrollmentSelectsADeploymentFromTheVerifiedCommit(t *testing.T) {
 	}{
 		{
 			name:      "enrolled workspace",
-			workspace: "search-qa-deploy",
-			branch:    "terrakube/search-qa",
-			catalog:   catalog,
+			workspace: testEnrollmentQAWorkspace,
+			branch:    testEnrollmentQABranch,
+			catalog:   testEnrollmentCatalog,
 		},
 		{
 			name:      "different workspace",
-			workspace: "search-prod-deploy",
-			branch:    "terrakube/search-qa",
-			catalog:   catalog,
+			workspace: testEnrollmentProdWorkspace,
+			branch:    testEnrollmentQABranch,
+			catalog:   testEnrollmentCatalog,
 			wantError: true,
 		},
 		{
 			name:      "different branch",
-			workspace: "search-qa-deploy",
-			branch:    "terrakube/search-prod",
-			catalog:   catalog,
+			workspace: testEnrollmentQAWorkspace,
+			branch:    testEnrollmentProdBranch,
+			catalog:   testEnrollmentCatalog,
 			wantError: true,
 		},
 		{
 			name:      "disabled deployment",
-			workspace: "search-qa-deploy",
-			branch:    "terrakube/search-qa",
-			catalog:   strings.Replace(catalog, `"enabled":true`, `"enabled":false`, 1),
+			workspace: testEnrollmentQAWorkspace,
+			branch:    testEnrollmentQABranch,
+			catalog:   strings.Replace(testEnrollmentCatalog, testEnrollmentEnabled, testEnrollmentDisabled, 1),
 			wantError: true,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			git := func(_ context.Context, invocation command) error {
-				if !slices.Equal(invocation.args, []string{"show", commit + ":" + enrollmentFile}) {
+				if !slices.Equal(invocation.args, []string{testEnrollmentShowCommand, testEnrollmentCommit + testEnrollmentObjectSeparator + testEnrollmentFilename}) {
 					t.Fatalf("expected the enrollment at the verified commit, got %v", invocation.args)
 				}
 
@@ -72,16 +87,16 @@ func TestEnrollmentSelectsADeploymentFromTheVerifiedCommit(t *testing.T) {
 				return err
 			}
 			selected := deployment{
-				selector:  "suburban/search-qa",
+				selector:  testEnrollmentSelector,
 				workspace: test.workspace,
 				branch:    test.branch,
 			}
-			identity, err := requireEnrollment(t.Context(), git, commit, selected)
+			identity, err := requireEnrollment(t.Context(), git, testEnrollmentCommit, selected)
 			if (err != nil) != test.wantError {
 				t.Fatalf("requireEnrollment returned %v, expected error = %v", err, test.wantError)
 			}
 
-			expected := deploymentIdentity{service: "search", deployment: "search-qa"}
+			expected := deploymentIdentity{service: testEnrollmentService, deployment: testEnrollmentDeployment}
 			if !test.wantError && identity != expected {
 				t.Fatalf("deployment identity = %+v; want %+v", identity, expected)
 			}

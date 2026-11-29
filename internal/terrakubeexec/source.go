@@ -10,12 +10,40 @@ import (
 	"strings"
 )
 
-const mainRef = "refs/remotes/origin/main"
+const (
+	mainRef                  = "refs/remotes/origin/main"
+	commitPatternExpression  = `^[0-9a-f]{40}$`
+	gitRemoteCommand         = "remote"
+	gitRemoteURLCommand      = "get-url"
+	gitOriginName            = "origin"
+	gitRevisionParseCommand  = "rev-parse"
+	gitVerifyRevisionFlag    = "--verify"
+	gitHeadCommitRef         = "HEAD^{commit}"
+	gitShallowRepositoryFlag = "--is-shallow-repository"
+	gitFetchCommand          = "fetch"
+	gitNoTagsFlag            = "--no-tags"
+	gitTrueValue             = "true"
+	gitUnshallowFlag         = "--unshallow"
+	gitOriginRemoteRefPrefix = "refs/remotes/origin/"
+	gitMainFetchRefPrefix    = "+refs/heads/main:"
+	gitBranchFetchRefPrefix  = "+refs/heads/"
+	gitObjectSeparator       = ":"
+	gitRevisionListCommand   = "rev-list"
+	gitFirstParentFlag       = "--first-parent"
+	gitStatusCommand         = "status"
+	gitPorcelainFlag         = "--porcelain"
+	gitAllUntrackedFilesFlag = "--untracked-files=all"
+	gitShowCommand           = "show"
+	gitMetadataDirectory     = ".git"
+	gitInfoDirectory         = "info"
+	gitExcludeFilename       = "exclude"
+	executorExcludedPaths    = "/commitHash.info\n/userScript.sh\n/.terrakube/"
+)
 
-var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+var commitPattern = regexp.MustCompile(commitPatternExpression)
 
 func verifyCheckout(ctx context.Context, git commandRunner, origin, branch string) (string, error) {
-	remote, err := gitOutput(ctx, git, "remote", "get-url", "origin")
+	remote, err := gitOutput(ctx, git, gitRemoteCommand, gitRemoteURLCommand, gitOriginName)
 	if err != nil {
 		return "", err
 	}
@@ -24,7 +52,7 @@ func verifyCheckout(ctx context.Context, git commandRunner, origin, branch strin
 		return "", errDifferentOrigin
 	}
 
-	commit, err := gitOutput(ctx, git, "rev-parse", "--verify", "HEAD^{commit}")
+	commit, err := gitOutput(ctx, git, gitRevisionParseCommand, gitVerifyRevisionFlag, gitHeadCommitRef)
 	if err != nil {
 		return "", err
 	}
@@ -33,28 +61,28 @@ func verifyCheckout(ctx context.Context, git commandRunner, origin, branch strin
 		return "", errInvalidCommit
 	}
 
-	shallow, err := gitOutput(ctx, git, "rev-parse", "--is-shallow-repository")
+	shallow, err := gitOutput(ctx, git, gitRevisionParseCommand, gitShallowRepositoryFlag)
 	if err != nil {
 		return "", err
 	}
 
-	fetch := []string{"fetch", "--no-tags"}
-	if shallow == "true" {
-		fetch = append(fetch, "--unshallow")
+	fetch := []string{gitFetchCommand, gitNoTagsFlag}
+	if shallow == gitTrueValue {
+		fetch = append(fetch, gitUnshallowFlag)
 	}
 
-	promotionRef := "refs/remotes/origin/" + branch
+	promotionRef := gitOriginRemoteRefPrefix + branch
 	fetch = append(
 		fetch,
 		origin,
-		"+refs/heads/main:"+mainRef,
-		"+refs/heads/"+branch+":"+promotionRef,
+		gitMainFetchRefPrefix+mainRef,
+		gitBranchFetchRefPrefix+branch+gitObjectSeparator+promotionRef,
 	)
 	if _, err := gitOutput(ctx, git, fetch...); err != nil {
 		return "", executionError("fetch trusted Configs main and promotion branch", err)
 	}
 
-	tip, err := gitOutput(ctx, git, "rev-parse", "--verify", promotionRef)
+	tip, err := gitOutput(ctx, git, gitRevisionParseCommand, gitVerifyRevisionFlag, promotionRef)
 	if err != nil {
 		return "", err
 	}
@@ -63,7 +91,7 @@ func verifyCheckout(ctx context.Context, git commandRunner, origin, branch strin
 		return "", errPromotionChanged
 	}
 
-	history, err := gitOutput(ctx, git, "rev-list", "--first-parent", mainRef)
+	history, err := gitOutput(ctx, git, gitRevisionListCommand, gitFirstParentFlag, mainRef)
 	if err != nil {
 		return "", err
 	}
@@ -76,7 +104,7 @@ func verifyCheckout(ctx context.Context, git commandRunner, origin, branch strin
 }
 
 func requireCleanCheckout(ctx context.Context, git commandRunner) error {
-	status, err := gitOutput(ctx, git, "status", "--porcelain", "--untracked-files=all")
+	status, err := gitOutput(ctx, git, gitStatusCommand, gitPorcelainFlag, gitAllUntrackedFilesFlag)
 	if err != nil {
 		return err
 	}
@@ -89,21 +117,21 @@ func requireCleanCheckout(ctx context.Context, git commandRunner) error {
 }
 
 func excludeExecutorFiles(checkout string) error {
-	directory := filepath.Join(checkout, ".git", "info")
-	if err := os.MkdirAll(directory, 0o700); err != nil {
+	directory := filepath.Join(checkout, gitMetadataDirectory, gitInfoDirectory)
+	if err := os.MkdirAll(directory, privateDirectoryMode); err != nil {
 		return executionError("create Git info directory", err)
 	}
 
 	file, err := os.OpenFile(
-		filepath.Join(directory, "exclude"),
+		filepath.Join(directory, gitExcludeFilename),
 		os.O_WRONLY|os.O_APPEND|os.O_CREATE,
-		0o600,
+		privateMode,
 	)
 	if err != nil {
 		return executionError("open Git local exclude file", err)
 	}
 
-	_, writeErr := file.WriteString("\n/commitHash.info\n/userScript.sh\n/.terrakube/\n")
+	_, writeErr := file.WriteString(lineSeparator + executorExcludedPaths + lineSeparator)
 	if err := errors.Join(writeErr, file.Close()); err != nil {
 		return executionError("record Terrakube local files", err)
 	}

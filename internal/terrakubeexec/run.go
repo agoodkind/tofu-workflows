@@ -16,14 +16,51 @@ import (
 )
 
 const (
-	configsOrigin  = "https://github.com/agoodkind/configs"
-	configsctl     = "/usr/local/bin/configsctl"
-	lockTimeout    = "-lock-timeout=5m"
-	changesPending = 2
-	planFailed     = 1
+	configsOrigin                  = "https://github.com/agoodkind/configs"
+	configsctl                     = "/usr/local/bin/configsctl"
+	gitPath                        = "/usr/bin/git"
+	gitRepositorySuffix            = ".git"
+	workspaceNameEnvironment       = "workspaceName"
+	branchEnvironment              = "branch"
+	sourceEnvironment              = "source"
+	accessTokenEnvironment         = "accessToken"
+	jobIDEnvironment               = "jobId"
+	workspaceIDEnvironment         = "workspaceId"
+	environmentAssignmentSeparator = "="
+	jobDirectoryBase               = "/tmp"
+	jobDirectoryPrefix             = "terrakube-configs-"
+	providerLockPathSuffix         = "/.terraform.lock.hcl"
+	gitListFilesCommand            = "ls-files"
+	gitArgumentsEnd                = "--"
+	gitErrorOperationPrefix        = "git "
+	providersCommand               = "providers"
+	providerInstallCommand         = "install"
+	tofuCommand                    = "tofu"
+	tofuInitCommand                = "init"
+	tofuPlanCommand                = "plan"
+	tofuApplyCommand               = "apply"
+	tofuDisableInputFlag           = "-input=false"
+	tofuDisableColorFlag           = "-no-color"
+	tofuReadOnlyLockfileFlag       = "-lockfile=readonly"
+	tofuDetailedExitCodeFlag       = "-detailed-exitcode"
+	tofuPlanOutputPrefix           = "-out="
+	tofuAutoApproveFlag            = "-auto-approve"
+	planFilename                   = "deployment.tfplan"
+	planLogDirectory               = "configs-runs"
+	planLogPattern                 = "tofu-plan-*.log"
+	logErrorField                  = "err"
+	logCommitField                 = "commit"
+	logWorkspaceField              = "workspace"
+	logCommandField                = "command"
+	logFilesField                  = "files"
+	logOperationField              = "operation"
+	lockTimeout                    = "-lock-timeout=5m"
+	changesPending                 = 2
+	planFailed                     = 1
+	selectorArgumentCount          = 1
+	expectedPlanLogCount           = 1
+	commandCancelGrace             = 15 * time.Second
 )
-
-const commandCancelGrace = 15 * time.Second
 
 type deployment struct {
 	selector  string
@@ -55,7 +92,7 @@ func Run(
 	stdout io.Writer,
 	stderr io.Writer,
 ) error {
-	if len(args) != 1 {
+	if len(args) != selectorArgumentCount {
 		return errSelectorRequired
 	}
 
@@ -63,32 +100,32 @@ func Run(
 		return environmentValue(environment, name)
 	}
 
-	selected := deployment{selector: args[0], workspace: getenv("workspaceName")}
+	selected := deployment{selector: args[0], workspace: getenv(workspaceNameEnvironment)}
 	if !deploymentWorkspace.MatchString(selected.workspace) {
 		return errWorkspaceAndBranch
 	}
 
-	selected.branch = getenv("branch")
+	selected.branch = getenv(branchEnvironment)
 	if !promotionBranch.MatchString(selected.branch) ||
 		!workspaceSelector.MatchString(selected.selector) {
 		return errWorkspaceAndBranch
 	}
 
-	origin := getenv("source")
-	if origin != configsOrigin && origin != configsOrigin+".git" {
+	origin := getenv(sourceEnvironment)
+	if origin != configsOrigin && origin != configsOrigin+gitRepositorySuffix {
 		return errUntrustedSource
 	}
 
-	gitToken := getenv("accessToken")
+	gitToken := getenv(accessTokenEnvironment)
 	if gitToken == "" {
 		return errMissingVCSReadToken
 	}
 
 	receipt := deploymentReceipt{
-		Version:     1,
-		JobID:       getenv("jobId"),
-		WorkspaceID: getenv("workspaceId"),
-		Outcome:     "plan_failed",
+		Version:     receiptVersion,
+		JobID:       getenv(jobIDEnvironment),
+		WorkspaceID: getenv(workspaceIDEnvironment),
+		Outcome:     planFailedOutcome,
 	}
 	if !jobIDPattern.MatchString(receipt.JobID) ||
 		!workspaceIDPattern.MatchString(receipt.WorkspaceID) {
@@ -103,7 +140,7 @@ func Run(
 }
 
 func environmentValue(environment []string, name string) string {
-	prefix := name + "="
+	prefix := name + environmentAssignmentSeparator
 	for _, entry := range environment {
 		if value, ok := strings.CutPrefix(entry, prefix); ok {
 			return value
@@ -128,13 +165,13 @@ func deployFromCheckout(
 		return executionError("locate Terrakube checkout", err)
 	}
 
-	private, err := os.MkdirTemp("/tmp", "terrakube-configs-")
+	private, err := os.MkdirTemp(jobDirectoryBase, jobDirectoryPrefix)
 	if err != nil {
 		return executionError("create private job directory", err)
 	}
 	defer func() {
 		if err := os.RemoveAll(private); err != nil {
-			slog.Error("Remove protected job directory", "err", err)
+			slog.Error("Remove protected job directory", logErrorField, err)
 		}
 	}()
 
@@ -176,9 +213,9 @@ func deployFromCheckout(
 	receipt.CommitID = commit
 	slog.Info(
 		"Verified Terrakube deployment source",
-		"commit",
+		logCommitField,
 		commit,
-		"workspace",
+		logWorkspaceField,
 		selected.selector,
 	)
 
@@ -198,9 +235,9 @@ func deployFromCheckout(
 	lockFile, err := gitOutput(
 		ctx,
 		git,
-		"ls-files",
-		"--",
-		"opentofu/"+selected.selector+"/.terraform.lock.hcl",
+		gitListFilesCommand,
+		gitArgumentsEnd,
+		workspaceRootPrefix+selected.selector+providerLockPathSuffix,
 	)
 	if err != nil {
 		return err
@@ -254,12 +291,12 @@ func runner(directory string, environment []string, stderr io.Writer) commandRun
 			process = exec.CommandContext(ctx, configsctl)
 		case opCLI:
 			process = exec.CommandContext(ctx, opCLI)
-		case "/usr/bin/git":
-			process = exec.CommandContext(ctx, "/usr/bin/git")
-		case "/usr/bin/ssh-agent":
-			process = exec.CommandContext(ctx, "/usr/bin/ssh-agent")
-		case "/usr/bin/ssh-add":
-			process = exec.CommandContext(ctx, "/usr/bin/ssh-add")
+		case gitPath:
+			process = exec.CommandContext(ctx, gitPath)
+		case sshAgentPath:
+			process = exec.CommandContext(ctx, sshAgentPath)
+		case sshAddPath:
+			process = exec.CommandContext(ctx, sshAddPath)
 		default:
 			return errUnsupportedProcess
 		}
@@ -285,7 +322,7 @@ func runner(directory string, environment []string, stderr io.Writer) commandRun
 		process.Cancel = func() error { return process.Process.Signal(os.Interrupt) }
 		process.WaitDelay = commandCancelGrace
 
-		slog.Debug("Run deployment command", "command", filepath.Base(task.name))
+		slog.Debug("Run deployment command", logCommandField, filepath.Base(task.name))
 
 		err := errors.Join(process.Run(), guardedOutput.finish(), guardedError.finish())
 		if err != nil {
@@ -317,31 +354,31 @@ func (o operation) execute(ctx context.Context) error {
 		ctx,
 		command{
 			name:   configsctl,
-			args:   []string{"providers", "install"},
+			args:   []string{providersCommand, providerInstallCommand},
 			output: o.output,
 		},
 	); err != nil {
 		return executionError("install pinned Configs providers", err)
 	}
 
-	init := []string{"init", "-input=false", "-no-color"}
+	init := []string{tofuInitCommand, tofuDisableInputFlag, tofuDisableColorFlag}
 	if o.initReadOnly {
-		init = append(init, "-lockfile=readonly")
+		init = append(init, tofuReadOnlyLockfileFlag)
 	}
 
 	if err := o.tofu(ctx, init...); err != nil {
 		return executionError("initialize Configs workspace", err)
 	}
 
-	plan := filepath.Join(o.paths.root, "deployment.tfplan")
+	plan := filepath.Join(o.paths.root, planFilename)
 	err := o.tofu(
 		ctx,
-		"plan",
-		"-input=false",
-		"-no-color",
+		tofuPlanCommand,
+		tofuDisableInputFlag,
+		tofuDisableColorFlag,
 		lockTimeout,
-		"-detailed-exitcode",
-		"-out="+plan,
+		tofuDetailedExitCodeFlag,
+		tofuPlanOutputPrefix+plan,
 	)
 	changed := errors.Is(err, processStatusError(changesPending))
 	if err != nil && !changed {
@@ -367,10 +404,10 @@ func (o operation) execute(ctx context.Context) error {
 
 	if err := o.tofu(
 		ctx,
-		"apply",
-		"-input=false",
-		"-no-color",
-		"-auto-approve",
+		tofuApplyCommand,
+		tofuDisableInputFlag,
+		tofuDisableColorFlag,
+		tofuAutoApproveFlag,
 		lockTimeout,
 		plan,
 	); err != nil {
@@ -385,24 +422,24 @@ func (o operation) tofu(ctx context.Context, arguments ...string) error {
 		ctx,
 		command{
 			name:   configsctl,
-			args:   append([]string{"tofu", o.selected.selector}, arguments...),
+			args:   append([]string{tofuCommand, o.selected.selector}, arguments...),
 			output: o.output,
 		},
 	)
 }
 
 func publishPlanLog(tmp string, output io.Writer) error {
-	files, err := filepath.Glob(filepath.Join(tmp, "configs-runs", "tofu-plan-*.log"))
+	files, err := filepath.Glob(filepath.Join(tmp, planLogDirectory, planLogPattern))
 	if err != nil {
 		return executionError("locate the redacted plan log", err)
 	}
 
-	if len(files) != 1 {
+	if len(files) != expectedPlanLogCount {
 		slog.Error(
 			"Expected one redacted Configs plan log",
-			"files",
+			logFilesField,
 			len(files),
-			"err",
+			logErrorField,
 			errMissingPlanLog,
 		)
 
@@ -427,9 +464,9 @@ func gitOutput(ctx context.Context, git commandRunner, arguments ...string) (str
 	var output strings.Builder
 	if err := git(
 		ctx,
-		command{name: "/usr/bin/git", args: arguments, output: &output},
+		command{name: gitPath, args: arguments, output: &output},
 	); err != nil {
-		return "", executionError("git "+arguments[0], err)
+		return "", executionError(gitErrorOperationPrefix+arguments[0], err)
 	}
 
 	return strings.TrimSpace(output.String()), nil
@@ -453,7 +490,7 @@ var (
 )
 
 func executionError(operation string, err error) error {
-	slog.Error("Terrakube deployment operation failed", "operation", operation, "err", err)
+	slog.Error("Terrakube deployment operation failed", logOperationField, operation, logErrorField, err)
 
 	return fmt.Errorf("%s: %w", operation, err)
 }

@@ -7,13 +7,22 @@ import (
 	"regexp"
 )
 
-const enrollmentFile = ".github/terrakube/enrollments.json"
+const (
+	enrollmentFile                = ".github/terrakube/enrollments.json"
+	enrollmentVersion             = 1
+	workspaceRootPrefix           = "opentofu/"
+	deploymentWorkspaceSuffix     = "-deploy"
+	workspaceSelectorExpression   = "^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)+$"
+	deploymentWorkspaceExpression = "^[a-z0-9]+(-[a-z0-9]+)*-deploy$"
+	enrollmentNameExpression      = "^[a-z0-9]+(-[a-z0-9]+)*$"
+	promotionBranchExpression     = "^terrakube/[a-z0-9]+(-[a-z0-9]+)*$"
+)
 
 var (
-	workspaceSelector    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)+$`)
-	deploymentWorkspace  = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*-deploy$`)
-	enrollmentName       = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-	promotionBranch      = regexp.MustCompile(`^terrakube/[a-z0-9]+(-[a-z0-9]+)*$`)
+	workspaceSelector    = regexp.MustCompile(workspaceSelectorExpression)
+	deploymentWorkspace  = regexp.MustCompile(deploymentWorkspaceExpression)
+	enrollmentName       = regexp.MustCompile(enrollmentNameExpression)
+	promotionBranch      = regexp.MustCompile(promotionBranchExpression)
 	errEnrollmentVersion = errors.New("unsupported Configs enrollment version")
 	errEnrollmentTarget  = errors.New("verified Configs enrollment does not match this deployment")
 )
@@ -44,7 +53,7 @@ func requireEnrollment(
 	commit string,
 	selected deployment,
 ) (deploymentIdentity, error) {
-	raw, err := gitOutput(ctx, git, "show", commit+":"+enrollmentFile)
+	raw, err := gitOutput(ctx, git, gitShowCommand, commit+gitObjectSeparator+enrollmentFile)
 	if err != nil {
 		return deploymentIdentity{}, err
 	}
@@ -54,7 +63,7 @@ func requireEnrollment(
 		return deploymentIdentity{}, executionError("decode the verified Configs enrollment", err)
 	}
 
-	if catalog.Version != 1 {
+	if catalog.Version != enrollmentVersion {
 		return deploymentIdentity{}, errEnrollmentVersion
 	}
 
@@ -62,12 +71,12 @@ func requireEnrollment(
 
 	for _, app := range catalog.Apps {
 		for _, target := range app.Deployments {
-			if target.Root != "opentofu/"+selected.selector {
+			if target.Root != workspaceRootPrefix+selected.selector {
 				continue
 			}
 
 			if identity.service != "" || !target.Enabled || !enrollmentName.MatchString(app.Name) ||
-				target.Name+"-deploy" != selected.workspace ||
+				target.Name+deploymentWorkspaceSuffix != selected.workspace ||
 				target.PromotionBranch != selected.branch {
 				return deploymentIdentity{}, errEnrollmentTarget
 			}

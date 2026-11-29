@@ -13,22 +13,44 @@ import (
 )
 
 const (
-	opCLI                   = "/usr/local/bin/op"
-	opToken                 = "OP_SERVICE_ACCOUNT_TOKEN"
-	secretDeclarations      = ".github/terrakube/secrets/"
-	secretEnvironment       = "CONFIGSCTL_TOFU_SECRET_ENVIRONMENT"
-	providerToken           = "CONFIGS_DEPLOY_PROVIDER_TOKEN"
-	sshKey                  = "CONFIGS_DEPLOY_SSH_PRIVATE_KEY"
-	sshKnownHosts           = "CONFIGS_DEPLOY_SSH_KNOWN_HOSTS"
-	statePassphraseVariable = "TF_VAR_vault_tofu_state_passphrase"
-	maxReferenceBytes       = 65536
-	minSecretBytes          = 16
+	nullEnvironmentRune            = '\x00'
+	secretsManifestVersion         = 1
+	awsAccessKeyVariable           = "AWS_ACCESS_KEY_ID"
+	awsSecretKeyVariable           = "AWS_SECRET_ACCESS_KEY"
+	awsSessionTokenVariable        = "AWS_SESSION_TOKEN"
+	opCacheDisabledAssignment      = "OP_CACHE=false"
+	tofuAutomationAssignment       = "TF_IN_AUTOMATION=1"
+	githubTokenEnvironmentPrefix   = "GH_TOKEN="
+	environmentNameSeparator       = "_"
+	deploymentNameSeparator        = "-"
+	secretReferenceScheme          = "op://"
+	referencePathSeparator         = "/"
+	jsonFileExtension              = ".json"
+	opReadCommand                  = "read"
+	opNoNewlineFlag                = "--no-newline"
+	currentDirectoryReference      = "."
+	parentDirectoryReference       = ".."
+	secretNameSeparator            = ","
+	referenceFieldPartCount        = 2
+	referenceSectionFieldPartCount = 3
+	tofuVariableExpression         = "^TF_VAR_[A-Za-z_][A-Za-z0-9_]*$"
+	referencePartExpression        = "^[A-Za-z0-9_ .-]+$"
+	opCLI                          = "/usr/local/bin/op"
+	opToken                        = "OP_SERVICE_ACCOUNT_TOKEN"
+	secretDeclarations             = ".github/terrakube/secrets/"
+	secretEnvironment              = "CONFIGSCTL_TOFU_SECRET_ENVIRONMENT"
+	providerToken                  = "CONFIGS_DEPLOY_PROVIDER_TOKEN"
+	sshKey                         = "CONFIGS_DEPLOY_SSH_PRIVATE_KEY"
+	sshKnownHosts                  = "CONFIGS_DEPLOY_SSH_KNOWN_HOSTS"
+	statePassphraseVariable        = "TF_VAR_vault_tofu_state_passphrase"
+	maxReferenceBytes              = 65536
+	minSecretBytes                 = 16
 )
 
 var (
-	tofuVariable     = regexp.MustCompile(`^TF_VAR_[A-Za-z_][A-Za-z0-9_]*$`)
-	referencePart    = regexp.MustCompile(`^[A-Za-z0-9_ .-]+$`)
-	requiredSecrets  = []string{providerToken, sshKey, sshKnownHosts, statePassphraseVariable, "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+	tofuVariable     = regexp.MustCompile(tofuVariableExpression)
+	referencePart    = regexp.MustCompile(referencePartExpression)
+	requiredSecrets  = []string{providerToken, sshKey, sshKnownHosts, statePassphraseVariable, awsAccessKeyVariable, awsSecretKeyVariable}
 	errReference     = errors.New("invalid Configs deployment secret reference manifest")
 	errResolverScope = errors.New("inject exactly one protected workspace 1Password service account token")
 	errSecretRead    = errors.New("1Password CLI could not resolve the required field")
@@ -63,8 +85,8 @@ func resolveDeploymentSecrets(
 	directory string,
 	isolated []string,
 ) (deploymentSecrets, error) {
-	path := secretDeclarations + identity.service + "/" + identity.deployment + ".json"
-	manifestText, err := gitOutput(ctx, git, "show", commit+":"+path)
+	path := secretDeclarations + identity.service + referencePathSeparator + identity.deployment + jsonFileExtension
+	manifestText, err := gitOutput(ctx, git, gitShowCommand, commit+gitObjectSeparator+path)
 	if err != nil {
 		return deploymentSecrets{}, fmt.Errorf("read Configs secret references for %s: %w", identity.deployment, err)
 	}
@@ -79,16 +101,16 @@ func resolveDeploymentSecrets(
 		return deploymentSecrets{}, err
 	}
 
-	op := resolver(directory, append(slices.Clone(isolated), "OP_CACHE=false", opToken+"="+token))
+	op := resolver(directory, append(slices.Clone(isolated), opCacheDisabledAssignment, opToken+environmentAssignmentSeparator+token))
 
 	return readDeploymentSecrets(ctx, op, manifest.References)
 }
 
 func (secrets deploymentSecrets) commandEnvironments(base []string, socket string) (tofu, install []string) {
-	deployment := append(slices.Clone(base), "SSH_AUTH_SOCK="+socket, "TF_IN_AUTOMATION=1")
+	deployment := append(slices.Clone(base), sshSocketEnvironmentPrefix+socket, tofuAutomationAssignment)
 
 	return append(slices.Clone(deployment), secrets.tofu...),
-		append(deployment, "GH_TOKEN="+secrets.providerToken)
+		append(deployment, githubTokenEnvironmentPrefix+secrets.providerToken)
 }
 
 func parseSecretManifest(raw string, identity deploymentIdentity) (secretManifest, error) {
@@ -102,8 +124,8 @@ func parseSecretManifest(raw string, identity deploymentIdentity) (secretManifes
 		return manifest, fmt.Errorf("%w: use the version 1 manifest schema", errReference)
 	}
 
-	expectedToken := opToken + "_" + strings.ToUpper(strings.ReplaceAll(identity.deployment, "-", "_"))
-	if manifest.Version != 1 || manifest.Service != identity.service ||
+	expectedToken := opToken + environmentNameSeparator + strings.ToUpper(strings.ReplaceAll(identity.deployment, deploymentNameSeparator, environmentNameSeparator))
+	if manifest.Version != secretsManifestVersion || manifest.Service != identity.service ||
 		manifest.Deployment != identity.deployment || manifest.Vault != identity.deployment ||
 		manifest.ServiceAccountEnv != expectedToken {
 		return manifest, fmt.Errorf("%w: service, deployment, vault and token must match the verified enrollment", errReference)
@@ -129,22 +151,22 @@ func parseSecretManifest(raw string, identity deploymentIdentity) (secretManifes
 }
 
 func allowedSecretVariable(name string) bool {
-	return tofuVariable.MatchString(name) || slices.Contains(requiredSecrets, name) || name == "AWS_SESSION_TOKEN"
+	return tofuVariable.MatchString(name) || slices.Contains(requiredSecrets, name) || name == awsSessionTokenVariable
 }
 
 func validSecretReference(reference, vault string) bool {
-	field, ok := strings.CutPrefix(reference, "op://"+vault+"/")
+	field, ok := strings.CutPrefix(reference, secretReferenceScheme+vault+referencePathSeparator)
 	if !ok {
 		return false
 	}
 
-	parts := strings.Split(field, "/")
-	if len(parts) != 2 && len(parts) != 3 {
+	parts := strings.Split(field, referencePathSeparator)
+	if len(parts) != referenceFieldPartCount && len(parts) != referenceSectionFieldPartCount {
 		return false
 	}
 
 	for _, part := range parts {
-		if part == "." || part == ".." || strings.TrimSpace(part) != part || !referencePart.MatchString(part) {
+		if part == currentDirectoryReference || part == parentDirectoryReference || strings.TrimSpace(part) != part || !referencePart.MatchString(part) {
 			return false
 		}
 	}
@@ -155,8 +177,8 @@ func validSecretReference(reference, vault string) bool {
 func workspaceServiceAccount(environment []string, expected string) (string, error) {
 	var token string
 	for _, entry := range environment {
-		name, value, _ := strings.Cut(entry, "=")
-		if name != opToken && !strings.HasPrefix(name, opToken+"_") {
+		name, value, _ := strings.Cut(entry, environmentAssignmentSeparator)
+		if name != opToken && !strings.HasPrefix(name, opToken+environmentNameSeparator) {
 			continue
 		}
 
@@ -186,14 +208,14 @@ func readDeploymentSecrets(
 		var output secretOutput
 		if err := op(ctx, command{
 			name:   opCLI,
-			args:   []string{"read", "--no-newline", references[name]},
+			args:   []string{opReadCommand, opNoNewlineFlag, references[name]},
 			output: &output,
 		}); err != nil {
 			return deploymentSecrets{}, fmt.Errorf("%w: %s", errSecretRead, name)
 		}
 
 		value := output.String()
-		if strings.TrimSpace(value) == "" || strings.ContainsRune(value, 0) {
+		if strings.TrimSpace(value) == "" || strings.ContainsRune(value, nullEnvironmentRune) {
 			return deploymentSecrets{}, fmt.Errorf("%w: %s", errSecretValue, name)
 		}
 
@@ -209,12 +231,12 @@ func readDeploymentSecrets(
 				return deploymentSecrets{}, fmt.Errorf("%s must contain at least %d bytes for configsctl redaction", name, minSecretBytes)
 			}
 
-			secrets.tofu = append(secrets.tofu, name+"="+value)
+			secrets.tofu = append(secrets.tofu, name+environmentAssignmentSeparator+value)
 			tofuNames = append(tofuNames, name)
 		}
 	}
 
-	secrets.tofu = append(secrets.tofu, secretEnvironment+"="+strings.Join(tofuNames, ","))
+	secrets.tofu = append(secrets.tofu, secretEnvironment+environmentAssignmentSeparator+strings.Join(tofuNames, secretNameSeparator))
 
 	return secrets, nil
 }

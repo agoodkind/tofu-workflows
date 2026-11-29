@@ -8,7 +8,16 @@ import (
 	"regexp"
 )
 
-const receiptPrefix = "TERRAKUBE_DEPLOYMENT_RESULT "
+const (
+	receiptPrefix         = "TERRAKUBE_DEPLOYMENT_RESULT "
+	receiptVersion        = 1
+	planFailedOutcome     = "plan_failed"
+	receiptLineFormat     = "%s%s\n"
+	outputLineSeparators  = "\r\n"
+	subprocessLinePrefix  = "| "
+	jobIDExpression       = "^[1-9][0-9]*$"
+	workspaceIDExpression = "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+)
 
 type deploymentReceipt struct {
 	Version     int    `json:"version"`
@@ -19,8 +28,8 @@ type deploymentReceipt struct {
 }
 
 var (
-	jobIDPattern       = regexp.MustCompile(`^[1-9][0-9]*$`)
-	workspaceIDPattern = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+	jobIDPattern       = regexp.MustCompile(jobIDExpression)
+	workspaceIDPattern = regexp.MustCompile(workspaceIDExpression)
 )
 
 func (r deploymentReceipt) write(output io.Writer) error {
@@ -29,7 +38,7 @@ func (r deploymentReceipt) write(output io.Writer) error {
 		return executionError("encode the Terrakube deployment result", err)
 	}
 
-	if _, err := fmt.Fprintf(output, "%s%s\n", receiptPrefix, body); err != nil {
+	if _, err := fmt.Fprintf(output, receiptLineFormat, receiptPrefix, body); err != nil {
 		return executionError("write the Terrakube deployment result", err)
 	}
 
@@ -45,14 +54,14 @@ func (output *subprocessOutput) Write(data []byte) (int, error) {
 	var written int
 
 	for len(data) != 0 {
-		end := bytes.IndexAny(data, "\r\n")
+		end := bytes.IndexAny(data, outputLineSeparators)
 		length := len(data)
 		if end >= 0 {
 			length = end + 1
 		}
 
 		if !output.midline && end != 0 {
-			if _, err := io.WriteString(output.destination, "| "); err != nil {
+			if _, err := io.WriteString(output.destination, subprocessLinePrefix); err != nil {
 				return written, fmt.Errorf("write subprocess output: %w", err)
 			}
 		}
@@ -79,7 +88,7 @@ func (output *subprocessOutput) finish() error {
 		return nil
 	}
 
-	if _, err := io.WriteString(output.destination, "\n"); err != nil {
+	if _, err := io.WriteString(output.destination, lineSeparator); err != nil {
 		return executionError("finish subprocess output", err)
 	}
 
