@@ -3,18 +3,16 @@ name: Publish Terrakube executor
 on:
   push:
     branches: [main]
-    paths:
-      - .github/workflows/terrakube-executor.yml
-      - Dockerfile.terrakube
-      - go.mod
-      - go.sum
-      - cmd/terrakube-configs/**
-      - internal/terrakubeexec/**
   workflow_dispatch:
 
 permissions:
   contents: read
   packages: write
+
+concurrency:
+  group: terrakube-executor
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   publish:
@@ -42,7 +40,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - run: docker buildx create --use --driver docker-container
+      - name: Read the current main revision
+        id: main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main"
+          --jq '"sha=" + .object.sha' >> "$GITHUB_OUTPUT"
       - name: Publish the executor image
+        if: steps.main.outputs.sha == github.sha
         env:
           CONFIGSCTL_RELEASE: ${{ steps.configsctl.outputs.tag }}
         run: |
@@ -53,6 +59,7 @@ jobs:
             --tag "$EXECUTOR_IMAGE:$GITHUB_SHA" \
             --metadata-file "$RUNNER_TEMP/executor-build.json" .
       - name: Report the immutable executor reference
+        if: steps.main.outputs.sha == github.sha
         run: |
           jq -er --arg image "$EXECUTOR_IMAGE" --arg sha "$GITHUB_SHA" \
             '"\($image):\($sha)@\(."containerimage.digest")"' \
