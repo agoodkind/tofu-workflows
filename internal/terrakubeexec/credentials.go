@@ -12,8 +12,38 @@ import (
 )
 
 const (
-	privateMode        = 0o600
-	firstSignalablePID = 2
+	privateDirectoryMode        = 0o700
+	homeDirectory               = "home"
+	temporaryDirectory          = "tmp"
+	sshDirectory                = ".ssh"
+	cacheDirectory              = ".cache"
+	knownHostsFilename          = "known_hosts"
+	agentSocketFilename         = "agent.sock"
+	isolatedPathAssignment      = "PATH=/usr/local/bin:/usr/bin:/bin"
+	homeEnvironmentPrefix       = "HOME="
+	temporaryEnvironmentPrefix  = "TMPDIR="
+	cacheEnvironmentPrefix      = "XDG_CACHE_HOME="
+	gitGlobalConfigAssignment   = "GIT_CONFIG_GLOBAL=/dev/null"
+	gitSystemConfigAssignment   = "GIT_CONFIG_NOSYSTEM=1"
+	gitTerminalPromptAssignment = "GIT_TERMINAL_PROMPT=0"
+	gitTokenPrefix              = "x-access-token:"
+	gitConfigCountAssignment    = "GIT_CONFIG_COUNT=2"
+	gitHeaderKeyPrefix          = "GIT_CONFIG_KEY_0=http."
+	gitHeaderKeySuffix          = ".extraHeader"
+	gitAuthorizationPrefix      = "GIT_CONFIG_VALUE_0=Authorization: Basic "
+	gitRedirectKeyAssignment    = "GIT_CONFIG_KEY_1=http.followRedirects"
+	gitRedirectValueAssignment  = "GIT_CONFIG_VALUE_1=false"
+	sshAgentPath                = "/usr/bin/ssh-agent"
+	sshAgentShellFlag           = "-s"
+	sshAgentSocketFlag          = "-a"
+	sshSocketEnvironmentPrefix  = "SSH_AUTH_SOCK="
+	sshAddPath                  = "/usr/bin/ssh-add"
+	sshAddStdinArgument         = "-"
+	sshAgentPIDPrefix           = "SSH_AGENT_PID="
+	shellStatementSeparator     = ";"
+	lineSeparator               = "\n"
+	privateMode                 = 0o600
+	firstSignalablePID          = 2
 )
 
 type jobPaths struct {
@@ -25,15 +55,15 @@ type jobPaths struct {
 func prepareDirectories(root string) (jobPaths, error) {
 	paths := jobPaths{
 		root: root,
-		home: filepath.Join(root, "home"),
-		tmp:  filepath.Join(root, "tmp"),
+		home: filepath.Join(root, homeDirectory),
+		tmp:  filepath.Join(root, temporaryDirectory),
 	}
 	for _, directory := range []string{
 		paths.tmp,
-		filepath.Join(paths.home, ".ssh"),
-		filepath.Join(paths.home, ".cache"),
+		filepath.Join(paths.home, sshDirectory),
+		filepath.Join(paths.home, cacheDirectory),
 	} {
-		if err := os.MkdirAll(directory, 0o700); err != nil {
+		if err := os.MkdirAll(directory, privateDirectoryMode); err != nil {
 			return jobPaths{}, executionError("create protected job directory", err)
 		}
 	}
@@ -43,25 +73,25 @@ func prepareDirectories(root string) (jobPaths, error) {
 
 func isolatedEnvironment(paths jobPaths) []string {
 	return []string{
-		"PATH=/usr/local/bin:/usr/bin:/bin",
-		"HOME=" + paths.home,
-		"TMPDIR=" + paths.tmp,
-		"XDG_CACHE_HOME=" + filepath.Join(paths.home, ".cache"),
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_TERMINAL_PROMPT=0",
+		isolatedPathAssignment,
+		homeEnvironmentPrefix + paths.home,
+		temporaryEnvironmentPrefix + paths.tmp,
+		cacheEnvironmentPrefix + filepath.Join(paths.home, cacheDirectory),
+		gitGlobalConfigAssignment,
+		gitSystemConfigAssignment,
+		gitTerminalPromptAssignment,
 	}
 }
 
 func gitCredentials(origin, gitToken string) []string {
-	authorization := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + gitToken))
+	authorization := base64.StdEncoding.EncodeToString([]byte(gitTokenPrefix + gitToken))
 
 	return []string{
-		"GIT_CONFIG_COUNT=2",
-		"GIT_CONFIG_KEY_0=http." + origin + ".extraHeader",
-		"GIT_CONFIG_VALUE_0=Authorization: Basic " + authorization,
-		"GIT_CONFIG_KEY_1=http.followRedirects",
-		"GIT_CONFIG_VALUE_1=false",
+		gitConfigCountAssignment,
+		gitHeaderKeyPrefix + origin + gitHeaderKeySuffix,
+		gitAuthorizationPrefix + authorization,
+		gitRedirectKeyAssignment,
+		gitRedirectValueAssignment,
 	}
 }
 
@@ -73,16 +103,16 @@ func prepareSSH(
 	key string,
 	knownHosts string,
 ) (string, func(), error) {
-	if err := os.WriteFile(filepath.Join(paths.home, ".ssh", "known_hosts"), []byte(knownHosts), privateMode); err != nil {
+	if err := os.WriteFile(filepath.Join(paths.home, sshDirectory, knownHostsFilename), []byte(knownHosts), privateMode); err != nil {
 		return "", nil, executionError("write protected SSH known hosts file", err)
 	}
 
-	socket := filepath.Join(paths.root, "agent.sock")
+	socket := filepath.Join(paths.root, agentSocketFilename)
 	var response strings.Builder
 	start := runner(dir, environment, nil)
 	if err := start(
 		ctx,
-		command{name: "/usr/bin/ssh-agent", args: []string{"-s", "-a", socket}, output: &response},
+		command{name: sshAgentPath, args: []string{sshAgentShellFlag, sshAgentSocketFlag, socket}, output: &response},
 	); err != nil {
 		return "", nil, executionError("start private SSH agent", err)
 	}
@@ -95,13 +125,13 @@ func prepareSSH(
 	stop := func() {
 		_ = syscall.Kill(pid, syscall.SIGTERM)
 	}
-	add := runner(dir, append(environment, "SSH_AUTH_SOCK="+socket), nil)
+	add := runner(dir, append(environment, sshSocketEnvironmentPrefix+socket), nil)
 	if err := add(
 		ctx,
 		command{
-			name:  "/usr/bin/ssh-add",
-			args:  []string{"-"},
-			input: strings.NewReader(key + "\n"),
+			name:  sshAddPath,
+			args:  []string{sshAddStdinArgument},
+			input: strings.NewReader(key + lineSeparator),
 		},
 	); err != nil {
 		stop()
@@ -113,10 +143,10 @@ func prepareSSH(
 }
 
 func agentPID(response string) int {
-	for line := range strings.SplitSeq(response, "\n") {
-		value, ok := strings.CutPrefix(line, "SSH_AGENT_PID=")
+	for line := range strings.SplitSeq(response, lineSeparator) {
+		value, ok := strings.CutPrefix(line, sshAgentPIDPrefix)
 		if ok {
-			value, _, _ = strings.Cut(value, ";")
+			value, _, _ = strings.Cut(value, shellStatementSeparator)
 			pid, err := strconv.Atoi(value)
 			if err == nil {
 				return pid
