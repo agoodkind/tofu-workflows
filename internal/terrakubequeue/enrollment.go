@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 	git "github.com/go-git/go-git/v5"
 	strictjson "sigs.k8s.io/json"
 )
@@ -61,12 +62,15 @@ type releaseAdapter struct {
 
 // Target identifies an enrolled deployment workspace.
 type Target struct {
-	Name        string   `json:"name"`
-	Root        string   `json:"root"`
-	Branch      string   `json:"promotion_branch"`
-	Environment string   `json:"environment"`
-	Enabled     *bool    `json:"enabled"`
-	Shared      []string `json:"shared_inputs"`
+	repository         string
+	Name               string                  `json:"name"`
+	Root               string                  `json:"root"`
+	Branch             string                  `json:"promotion_branch"`
+	Environment        string                  `json:"environment"`
+	Enabled            *bool                   `json:"enabled"`
+	Shared             []string                `json:"shared_inputs,omitempty"`
+	OnFailure          reconcile.FailurePolicy `json:"on_failure,omitempty"`
+	PostApplyHealthURL string                  `json:"post_apply_health_url,omitempty"`
 }
 
 func validRepoPath(value string) bool {
@@ -82,7 +86,7 @@ func validRepoPath(value string) bool {
 func (entry Target) valid() bool {
 	if !slug.MatchString(entry.Name) || !slug.MatchString(entry.Environment) ||
 		entry.Enabled == nil ||
-		entry.Shared == nil {
+		(entry.OnFailure != "" && !entry.OnFailure.Valid()) {
 		return false
 	}
 
@@ -90,8 +94,7 @@ func (entry Target) valid() bool {
 		return false
 	}
 
-	branch, ok := strings.CutPrefix(entry.Branch, promotionBranchPrefix)
-	if !ok || !slug.MatchString(branch) {
+	if entry.Branch != promotionBranchPrefix+entry.Name {
 		return false
 	}
 
@@ -148,6 +151,7 @@ func (catalog registry) targets() ([]Target, error) {
 			used[targetNameIndexPrefix+entry.Name] = true
 			used[branchIndexPrefix+entry.Branch] = true
 			used[environmentIndexPrefix+entry.Environment] = true
+			entry.repository = app.Repository
 			result = append(result, entry)
 		}
 	}

@@ -10,20 +10,27 @@ import (
 )
 
 const (
+	queueTestAPIURL        = "https://example.invalid/api/v1"
 	canonicalWorkspaceUUID = "abcdef01-2345-4000-8000-abcdef012345"
-	expectedTestOrigin     = "https://github.com/example/configuration"
-	differentTestOrigin    = "https://github.com/example/other"
+	expectedTestOrigin     = "https://github.com/example-fixture-owner/configuration"
+	differentTestOrigin    = "https://github.com/example-fixture-owner/other"
 	testPromotionBranch    = "terrakube/example"
 	unusedCheckout         = "unused-checkout"
 	deploymentName         = "example"
-	invalidURL             = "https://github.com/example/configuration"
+	invalidURL             = expectedTestOrigin
 	invalidPath            = "example/.."
 	invalidOwnerAndRepo    = "example/a/b"
 )
 
+type queueTestTransport func(*http.Request) (*http.Response, error)
+
+func (transport queueTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return transport(req)
+}
+
 func TestAPIRejectsNoncanonicalUUIDs(t *testing.T) {
 	client := apiClient{
-		BaseURL:      receiptTestAPIURL,
+		BaseURL:      queueTestAPIURL,
 		Organization: canonicalWorkspaceUUID,
 		Workspace:    canonicalWorkspaceUUID,
 		Template:     canonicalWorkspaceUUID,
@@ -57,13 +64,13 @@ func TestWorkspaceUsesExpectedRepository(t *testing.T) {
 		{source: differentTestOrigin, want: errWorkspaceSource},
 	} {
 		client := apiClient{
-			BaseURL:      receiptTestAPIURL,
+			BaseURL:      queueTestAPIURL,
 			Organization: canonicalWorkspaceUUID,
 			Workspace:    canonicalWorkspaceUUID,
 			Template:     canonicalWorkspaceUUID,
 			Token:        func(context.Context, string) (string, error) { return "token", nil },
 			Client: &http.Client{
-				Transport: receiptTransport(func(_ *http.Request) (*http.Response, error) {
+				Transport: queueTestTransport(func(_ *http.Request) (*http.Response, error) {
 					body := `{"data":{"type":"workspace","id":"` + canonicalWorkspaceUUID +
 						`","attributes":{"branch":"` + testPromotionBranch +
 						`","source":"` + test.source + `","defaultTemplate":"` + canonicalWorkspaceUUID +

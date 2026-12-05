@@ -1,175 +1,235 @@
+// Checkout validation restricts deployment to a reviewed promotion commit.
+
 package terrakubeexec
 
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
-	"regexp"
-	"slices"
+	"math"
 	"strings"
+
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/transport"
 )
 
 const (
-	mainRef                  = "refs/remotes/origin/main"
-	commitPatternExpression  = `^[0-9a-f]{40}$`
-	gitRemoteCommand         = "remote"
-	gitRemoteURLCommand      = "get-url"
-	gitOriginName            = "origin"
-	gitRevisionParseCommand  = "rev-parse"
-	gitVerifyRevisionFlag    = "--verify"
-	gitHeadCommitRef         = "HEAD^{commit}"
-	gitShallowRepositoryFlag = "--is-shallow-repository"
-	gitFetchCommand          = "fetch"
-	gitNoTagsFlag            = "--no-tags"
-	gitTrueValue             = "true"
-	gitUnshallowFlag         = "--unshallow"
-	gitOriginRemoteRefPrefix = "refs/remotes/origin/"
-	gitMainFetchRefPrefix    = "+refs/heads/main:"
-	gitBranchFetchRefPrefix  = "+refs/heads/"
-	gitObjectSeparator       = ":"
-	gitRevisionListCommand   = "rev-list"
-	gitFirstParentFlag       = "--first-parent"
-	gitStatusCommand         = "status"
-	gitPorcelainFlag         = "--porcelain"
-	gitAllUntrackedFilesFlag = "--untracked-files=all"
-	gitShowCommand           = "show"
-	gitMetadataDirectory     = ".git"
-	gitInfoDirectory         = "info"
-	gitExcludeFilename       = "exclude"
-	executorExcludedPaths    = "/commitHash.info\n/userScript.sh\n/.terrakube/"
+	mainBranch              = "main"
+	promotionBranchPrefix   = "terrakube/"
+	gitOriginName           = "origin"
+	forcedRefSpecPrefix     = "+"
+	refSpecSeparator        = ":"
+	unshallowDepth          = math.MaxInt32 // Git protocol infinity for a shallow checkout.
+	executorCommitFile      = "commitHash.info"
+	executorScriptFile      = "userScript.sh"
+	executorDirectoryPrefix = ".terrakube/"
 )
 
-var commitPattern = regexp.MustCompile(commitPatternExpression)
+type trackedFileReader func(string) (string, error)
 
-func verifyCheckout(ctx context.Context, git commandRunner, origin, branch string) (string, error) {
-	remote, err := gitOutput(ctx, git, gitRemoteCommand, gitRemoteURLCommand, gitOriginName)
-	if err != nil {
-		return "", err
-	}
-
-	if remote != origin {
-		return "", errDifferentOrigin
-	}
-
-	commit, err := gitOutput(
-		ctx,
-		git,
-		gitRevisionParseCommand,
-		gitVerifyRevisionFlag,
-		gitHeadCommitRef,
-	)
-	if err != nil {
-		return "", err
-	}
-
-	if !commitPattern.MatchString(commit) {
-		return "", errInvalidCommit
-	}
-
-	shallow, err := gitOutput(ctx, git, gitRevisionParseCommand, gitShallowRepositoryFlag)
-	if err != nil {
-		return "", err
-	}
-
-	fetch := []string{gitFetchCommand, gitNoTagsFlag}
-	if shallow == gitTrueValue {
-		fetch = append(fetch, gitUnshallowFlag)
-	}
-
-	promotionRef := gitOriginRemoteRefPrefix + branch
-	fetch = append(
-		fetch,
-		origin,
-		gitMainFetchRefPrefix+mainRef,
-		gitBranchFetchRefPrefix+branch+gitObjectSeparator+promotionRef,
-	)
-	if _, err := gitOutput(ctx, git, fetch...); err != nil {
-		return "", executionError("fetch trusted Configs main and promotion branch", err)
-	}
-
-	tip, err := gitOutput(ctx, git, gitRevisionParseCommand, gitVerifyRevisionFlag, promotionRef)
-	if err != nil {
-		return "", err
-	}
-
-	if commit != tip {
-		return "", errPromotionChanged
-	}
-
-	history, err := gitOutput(ctx, git, gitRevisionListCommand, gitFirstParentFlag, mainRef)
-	if err != nil {
-		return "", err
-	}
-
-	if !slices.Contains(strings.Fields(history), commit) {
-		return "", errMainHistory
-	}
-
-	return commit, nil
+type checkoutTarget struct {
+	origin string
+	branch string
+	auth   transport.AuthMethod
 }
 
-func requireCleanCheckout(ctx context.Context, git commandRunner) error {
-	status, err := gitOutput(ctx, git, gitStatusCommand, gitPorcelainFlag, gitAllUntrackedFilesFlag)
+func (target checkoutTarget) open(
+	ctx context.Context,
+	root string,
+) (*git.Repository, *object.Commit, error) {
+	repo, err := git.PlainOpen(root)
 	if err != nil {
-		return err
+		return nil, nil, executionError("open Terrakube checkout", err)
 	}
 
-	if status != "" {
-		return errDirtyCheckout
+	commit, err := target.verify(ctx, repo)
+
+	return repo, commit, err
+}
+
+func (target checkoutTarget) verify(
+	ctx context.Context,
+	repo *git.Repository,
+) (*object.Commit, error) {
+	remote, err := repo.Remote(gitOriginName)
+	if err != nil {
+		return nil, executionError("read Configs Git origin", err)
+	}
+
+	urls := remote.Config().URLs
+	if len(urls) != 1 || urls[0] != target.origin {
+		return nil, errDifferentOrigin
+	}
+
+	if err := target.fetchReviewedRefs(ctx, repo, remote); err != nil {
+		return nil, err
+	}
+
+	head, err := repo.Head()
+	if err != nil {
+		return nil, executionError("read Configs HEAD", err)
+	}
+
+	if head.Name().IsBranch() && head.Name() != plumbing.NewBranchReferenceName(target.branch) {
+		return nil, errCheckoutBranch
+	}
+
+	promotion, err := repo.Reference(
+		plumbing.NewRemoteReferenceName(gitOriginName, target.branch),
+		false,
+	)
+	if err != nil {
+		return nil, executionError("read Configs promotion branch", err)
+	}
+
+	if head.Hash() != promotion.Hash() {
+		return nil, errCheckoutPromotion
+	}
+
+	commit, err := verifiedMainCommit(ctx, repo, head.Hash())
+	if err != nil {
+		return nil, err
+	}
+
+	return commit, requireCleanCheckout(repo)
+}
+
+func (target checkoutTarget) fetchReviewedRefs(
+	ctx context.Context,
+	repo *git.Repository,
+	remote *git.Remote,
+) error {
+	shallow, err := repo.Storer.Shallow()
+	if err != nil {
+		return executionError("check Configs checkout history", err)
+	}
+
+	refSpec := func(branch string) config.RefSpec {
+		source := plumbing.NewBranchReferenceName(branch)
+		destination := plumbing.NewRemoteReferenceName(gitOriginName, branch)
+
+		return config.RefSpec(
+			forcedRefSpecPrefix + source.String() + refSpecSeparator + destination.String(),
+		)
+	}
+
+	options := &git.FetchOptions{
+		RemoteURL: target.origin,
+		Auth:      target.auth,
+		RefSpecs:  []config.RefSpec{refSpec(mainBranch), refSpec(target.branch)},
+		Tags:      git.NoTags,
+	}
+	if len(shallow) > 0 {
+		options.Depth = unshallowDepth
+	}
+
+	if err := remote.FetchContext(ctx, options); err != nil &&
+		!errors.Is(err, git.NoErrAlreadyUpToDate) {
+		return executionError("fetch trusted Configs main and promotion refs", err)
 	}
 
 	return nil
 }
 
-func verifyPlannedCheckout(
+func verifiedMainCommit(
 	ctx context.Context,
-	git commandRunner,
-	origin string,
-	branch string,
-	commit string,
+	repo *git.Repository,
+	checkout plumbing.Hash,
+) (*object.Commit, error) {
+	main, err := repo.Reference(plumbing.NewRemoteReferenceName(gitOriginName, mainBranch), false)
+	if err != nil {
+		return nil, executionError("read trusted Configs main", err)
+	}
+
+	for hash := main.Hash(); ; {
+		if err := ctx.Err(); err != nil {
+			return nil, executionError("check reviewed Configs commit", err)
+		}
+
+		commit, err := repo.CommitObject(hash)
+		if err != nil {
+			return nil, executionError("read Configs main first-parent history", err)
+		}
+
+		if commit.Hash == checkout {
+			return commit, nil
+		}
+
+		if commit.NumParents() == 0 {
+			return nil, errCheckoutMain
+		}
+
+		hash = commit.ParentHashes[0]
+	}
+}
+
+func requireCleanCheckout(repo *git.Repository) error {
+	worktree, err := repo.Worktree()
+	if err != nil {
+		return executionError("open Configs worktree", err)
+	}
+
+	status, err := worktree.Status()
+	if err != nil {
+		return executionError("check Configs worktree status", err)
+	}
+
+	for path, state := range status {
+		if state.Staging == git.Untracked && state.Worktree == git.Untracked &&
+			(path == executorCommitFile || path == executorScriptFile ||
+				strings.HasPrefix(path, executorDirectoryPrefix)) {
+			continue
+		}
+
+		if state.Staging != git.Unmodified || state.Worktree != git.Unmodified {
+			return errDirtyCheckout
+		}
+	}
+
+	return nil
+}
+
+func (target checkoutTarget) verifyPlannedCheckout(
+	ctx context.Context,
+	repo *git.Repository,
+	planned plumbing.Hash,
 ) error {
-	current, err := verifyCheckout(ctx, git, origin, branch)
+	current, err := target.verify(ctx, repo)
 	if err != nil {
 		return err
 	}
 
-	if current != commit {
+	if current.Hash != planned {
 		return errCheckoutChanged
 	}
 
-	return requireCleanCheckout(ctx, git)
-}
-
-func excludeExecutorFiles(checkout string) error {
-	directory := filepath.Join(checkout, gitMetadataDirectory, gitInfoDirectory)
-	if err := os.MkdirAll(directory, privateDirectoryMode); err != nil {
-		return executionError("create Git info directory", err)
-	}
-
-	file, err := os.OpenFile(
-		filepath.Join(directory, gitExcludeFilename),
-		os.O_WRONLY|os.O_APPEND|os.O_CREATE,
-		privateMode,
-	)
-	if err != nil {
-		return executionError("open Git local exclude file", err)
-	}
-
-	_, writeErr := file.WriteString(lineSeparator + executorExcludedPaths + lineSeparator)
-	if err := errors.Join(writeErr, file.Close()); err != nil {
-		return executionError("record Terrakube local files", err)
-	}
-
 	return nil
 }
 
+func readTrackedFile(tree *object.Tree, path string) (string, error) {
+	file, err := tree.File(path)
+	if err != nil {
+		return "", executionError("open tracked Configs file "+path, err)
+	}
+
+	contents, err := file.Contents()
+	if err != nil {
+		return "", executionError("read tracked Configs file "+path, err)
+	}
+
+	return contents, nil
+}
+
 var (
-	errDifferentOrigin  = errors.New("configured Git origin differs from trusted Configs source")
-	errInvalidCommit    = errors.New("invalid Configs commit from Git")
-	errPromotionChanged = errors.New("checkout does not match remote promotion branch tip")
-	errMainHistory      = errors.New(
-		"checkout commit is not on first-parent history of Configs main",
+	errDifferentOrigin = errors.New("configured Git origin differs from trusted Configs source")
+	errCheckoutBranch  = errors.New(
+		"checkout uses a different branch from the enrolled promotion branch",
+	)
+	errCheckoutPromotion = errors.New("checkout does not match the trusted promotion branch tip")
+	errCheckoutMain      = errors.New(
+		"promotion commit is outside Configs main first-parent history",
 	)
 	errDirtyCheckout = errors.New("checkout has uncommitted changes")
 )

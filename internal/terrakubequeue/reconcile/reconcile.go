@@ -20,6 +20,11 @@ const (
 	StatusFailed          Status = "failed"
 	StatusCancelled       Status = "cancelled"
 	StatusRejected        Status = "rejected"
+	waitingMessage               = "Reviewed commit is waiting for its workspace"
+	terminalMessage              = "Terrakube job finished"
+	logCommit                    = "commit"
+	logJob                       = "job"
+	logStatus                    = "status"
 )
 
 // Source reads reviewed commits and claims each promotion before job
@@ -34,7 +39,7 @@ type Source interface {
 // ErrReconcileApply requires an operator to check the workspace before the
 // queue advances.
 var ErrReconcileApply = errors.New(
-	"deployment may have started applying changes; reconcile workspace state before advancing",
+	"deployment queue paused after a failed, cancelled or rejected job",
 )
 
 // ErrQueue indicates that the queue could not reconcile a deployment.
@@ -42,6 +47,26 @@ var ErrQueue = errors.New("queue reconciliation failed")
 
 // Status is the state reported for a deployment job.
 type Status string
+
+// FailurePolicy determines whether a workspace can advance after a failed job.
+type FailurePolicy string
+
+const (
+	// PauseOnFailure waits for operator intervention after a failed job.
+	PauseOnFailure FailurePolicy = "pause"
+	// ContinueOnFailure processes subsequent commits after a failed job.
+	ContinueOnFailure FailurePolicy = "continue"
+)
+
+// Valid reports whether a failure policy is supported.
+//
+// Run rejects unsupported values before checking Terrakube jobs.
+//
+//   - Use PauseOnFailure when an operator must review failed jobs.
+//   - Use ContinueOnFailure to process later commits after a job fails.
+func (policy FailurePolicy) Valid() bool {
+	return policy == PauseOnFailure || policy == ContinueOnFailure
+}
 
 // Job records a deployment job's status and the commit reported by its
 // executor. Before advancing, the queue checks that commit against the
@@ -52,24 +77,19 @@ type Job struct {
 	Commit string
 }
 
-// Jobs reads deployment jobs, submits them, and verifies failed plans.
+// Jobs reads and submits deployment jobs.
 type Jobs interface {
 	Lookup(ctx context.Context, sha string) ([]Job, error)
 	Submit(ctx context.Context, sha string) (string, error)
-	VerifyFailedPlan(ctx context.Context, job Job) error
 }
 
-// Step checks the previous job before submitting the next commit.
-//
-// It reports whether any reviewed commit remains after the check.
-//
-//   - A running job keeps the next commit waiting.
-//   - A completed job lets the queue submit the next commit.
-func Step(
+func step(
 	ctx context.Context,
 	baseline string,
 	source Source,
 	jobs Jobs,
+	publication *PublicationQueue,
+	policy FailurePolicy,
 ) (bool, error) {
 	current, err := source.Promotion(ctx)
 	if err != nil {
@@ -99,12 +119,15 @@ func Step(
 		switch job.Status {
 		case StatusPending, StatusQueue, StatusRunning, StatusWaitingApproval, StatusApproved:
 			next, err := findNextCommit(ctx, source, current)
+			logWaitingCommit(ctx, next, job)
 
-			return next != "", err
+			return next != "" || hasPublication(publication), err
 		case StatusCancelled, StatusRejected:
+			logTerminalJob(ctx, job, current)
+
 			return false, ErrReconcileApply
 		case StatusCompleted, StatusNoChanges, StatusFailed:
-			if err := verifyTerminal(ctx, jobs, job, current); err != nil {
+			if err := verifyTerminal(ctx, job, current, policy); err != nil {
 				return false, err
 			}
 		default:
@@ -119,8 +142,19 @@ func Step(
 	}
 
 	next, err := findNextCommit(ctx, source, current)
-	if err != nil || next == "" {
+	if err != nil {
 		return false, err
+	}
+
+	if publication != nil {
+		busy, err := publication.busy(ctx, current, next, policy)
+		if err != nil || busy {
+			return busy && (next != "" || hasPublication(publication)), err
+		}
+	}
+
+	if next == "" {
+		return false, publication.submit(ctx, current)
 	}
 
 	if err := source.Promote(ctx, current, next); err != nil {
@@ -143,7 +177,7 @@ func Step(
 	slog.InfoContext(ctx, "submitted Terrakube job", "job", jobID, "commit", next)
 	following, err := findNextCommit(ctx, source, next)
 
-	return following != "", err
+	return following != "" || hasPublication(publication), err
 }
 
 func findNextCommit(ctx context.Context, source Source, current string) (string, error) {
@@ -151,14 +185,31 @@ func findNextCommit(ctx context.Context, source Source, current string) (string,
 	if err != nil {
 		slog.ErrorContext(ctx, "read next reviewed commit", "commit", current, "err", err)
 
-		return next, fmt.Errorf("read next reviewed commit after %s: %w", current, err)
+		return "", fmt.Errorf("read next reviewed commit after %s: %w", current, err)
 	}
 
 	return next, nil
 }
 
-func verifyTerminal(ctx context.Context, jobs Jobs, job Job, current string) error {
-	if job.Commit != current {
+func logWaitingCommit(ctx context.Context, next string, job Job) {
+	if next != "" {
+		slog.InfoContext(
+			ctx,
+			waitingMessage,
+			logCommit,
+			next,
+			logJob,
+			job.ID,
+			logStatus,
+			job.Status,
+		)
+	}
+}
+
+func verifyTerminal(ctx context.Context, job Job, current string, policy FailurePolicy) error {
+	// A failed checkout can finish before Terrakube records its commit.
+	// The lookup already matched the job's workspace, template and claim.
+	if job.Commit != current && (job.Status != StatusFailed || job.Commit != "") {
 		slog.ErrorContext(
 			ctx,
 			"unexpected executor commit",
@@ -181,32 +232,35 @@ func verifyTerminal(ctx context.Context, jobs Jobs, job Job, current string) err
 		)
 	}
 
-	if job.Status == StatusFailed {
-		if err := jobs.VerifyFailedPlan(ctx, job); err != nil {
-			slog.ErrorContext(ctx, "verify failed plan", "job", job.ID, "err", err)
-
-			return fmt.Errorf("verify failed plan for job %s: %w", job.ID, err)
-		}
+	logTerminalJob(ctx, job, current)
+	if job.Status != StatusFailed {
+		return nil
 	}
+
+	if policy != ContinueOnFailure {
+		return fmt.Errorf("%w: job %s failed for %s", ErrReconcileApply, job.ID, current)
+	}
+
+	slog.WarnContext(ctx, "Continue after failed Terrakube job", "job", job.ID, "commit", current)
 
 	return nil
 }
 
-// Run advances a single deployment queue in merge order.
-//
-// It calls wait before checking again if another reviewed commit remains.
-//
-//   - When the queue catches up, Run returns nil.
-//   - When a check or wait fails, Run returns the error.
-func Run(
+func logTerminalJob(ctx context.Context, job Job, commit string) {
+	slog.InfoContext(ctx, terminalMessage, logJob, job.ID, logCommit, commit, logStatus, job.Status)
+}
+
+func run(
 	ctx context.Context,
 	baseline string,
 	source Source,
 	jobs Jobs,
 	wait func(context.Context) error,
+	publication *PublicationQueue,
+	policy FailurePolicy,
 ) error {
 	for {
-		pending, err := Step(ctx, baseline, source, jobs)
+		pending, err := step(ctx, baseline, source, jobs, publication, policy)
 		if err != nil || !pending {
 			return err
 		}

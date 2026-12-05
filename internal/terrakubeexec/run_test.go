@@ -1,53 +1,39 @@
 package terrakubeexec
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 )
 
 const (
-	testRunProvidersCommand    = "providers"
-	testRunInstallCommand      = "install"
-	testRunInitCommand         = "init"
-	testRunPlanCommand         = "plan"
-	testRunApplyCommand        = "apply"
-	testRunVerifyCall          = "verify"
-	testRunReceiptCall         = "receipt"
-	testRunChangesPending      = 2
-	testRunPlanFailed          = 1
-	testRunPromotionChanged    = "promotion changed"
-	testRunPlanPath            = "/private/deployment.tfplan"
-	testRunRoot                = "/private"
-	testRunSelector            = "suburban/tack-qa"
-	testRunReadonlyFlag        = "-lockfile=readonly"
-	testRunPlanOutputPrefix    = "-out="
-	testRunCommit              = "1111111111111111111111111111111111111111"
-	testRunNewerCommit         = "2222222222222222222222222222222222222222"
-	testRunPromotionBranch     = "terrakube/tack-qa"
-	testRunFirstParentError    = "first-parent history"
-	testRunPromotionTipError   = "promotion branch tip"
-	testRunOrigin              = "https://github.com/agoodkind/configs"
-	testRunMainRef             = "refs/remotes/origin/main"
-	testRunRemoteCommand       = "remote get-url origin"
-	testRunHeadCommand         = "rev-parse --verify HEAD^{commit}"
-	testRunShallowCommand      = "rev-parse --is-shallow-repository"
-	testRunShallowResponse     = "true"
-	testRunFetchPrefix         = "fetch --no-tags --unshallow "
-	testRunMainRefspecPrefix   = " +refs/heads/main:"
-	testRunBranchRefspecPrefix = " +refs/heads/"
-	testRunRemoteRefspecPrefix = ":refs/remotes/origin/"
-	testRunPromotionTipPrefix  = "rev-parse --verify refs/remotes/origin/"
-	testRunHistoryPrefix       = "rev-list --first-parent "
-	testRunPreviewWorkspace    = "workspaceName=tack-qa-preview"
-	testRunPromotionError      = "promotion branch"
-	testRunSubcommandIndex     = 2
-	testRunLineSeparator       = "\n"
-	testRunArgumentSeparator   = " "
+	testRunProvidersCommand = "providers"
+	testRunInstallCommand   = "install"
+	testRunInitCommand      = "init"
+	testRunPlanCommand      = "plan"
+	testRunApplyCommand     = "apply"
+	testRunVerifyCall       = "verify"
+	testRunHealthCall       = "health"
+	testRunCommit           = "0123456789abcdef0123456789abcdef01234567"
+	testRunVerificationErr  = "health response timed out"
+	testRunChangesPending   = 2
+	testRunPlanFailed       = 1
+	testRunCheckoutChanged  = "checkout changed"
+	testRunPlanPath         = "/private/deployment.tfplan"
+	testRunRoot             = "/private"
+	testRunSelector         = "shop/qa"
+	testRunReadonlyFlag     = "-lockfile=readonly"
+	testRunPlanOutputPrefix = "-out="
+	testRunPreviewWorkspace = "workspaceName=shop-qa-preview"
+	testRunDeployWorkspace  = "workspaceName=shop-qa-deploy"
+	testRunOtherBranch      = "branch=terrakube/shop-prod"
+	testRunPromotionBranch  = "branch=terrakube/shop-qa"
+	testRunSubcommandIndex  = 2
 )
 
 func TestDeployUsesSavedPlanOnlyAfterPlanAndSourceChecks(t *testing.T) {
@@ -56,12 +42,20 @@ func TestDeployUsesSavedPlanOnlyAfterPlanAndSourceChecks(t *testing.T) {
 		status      error
 		verifyError error
 		applyError  error
+		healthError error
+		checkHealth bool
 		want        []string
+		progress    []string
 		fail        bool
 	}{
 		{
 			name:   "changes",
 			status: processStatusError(testRunChangesPending),
+			progress: []string{
+				"OpenTofu is planning",
+				"OpenTofu is applying its saved plan",
+				"OpenTofu applied its saved plan",
+			},
 			want: []string{
 				testRunProvidersCommand,
 				testRunInitCommand,
@@ -71,37 +65,78 @@ func TestDeployUsesSavedPlanOnlyAfterPlanAndSourceChecks(t *testing.T) {
 			},
 		},
 		{
-			name:       "apply error cannot emit a plan receipt",
-			status:     processStatusError(testRunChangesPending),
-			applyError: processStatusError(testRunPlanFailed),
-			want: []string{
-				testRunProvidersCommand,
-				testRunInitCommand,
-				testRunPlanCommand,
-				testRunVerifyCall,
-				testRunApplyCommand,
-			},
-			fail: true,
-		},
-		{
-			name: "no changes",
-			want: []string{testRunProvidersCommand, testRunInitCommand, testRunPlanCommand},
-		},
-		{
-			name:   "plan error",
-			status: processStatusError(testRunPlanFailed),
-			want: []string{
-				testRunProvidersCommand,
-				testRunInitCommand,
-				testRunPlanCommand,
-				testRunReceiptCall,
-			},
-			fail: true,
-		},
-		{
-			name:        "promotion changed",
+			name:        "healthy after apply",
 			status:      processStatusError(testRunChangesPending),
-			verifyError: errors.New(testRunPromotionChanged),
+			checkHealth: true,
+			want: []string{
+				testRunProvidersCommand,
+				testRunInitCommand,
+				testRunPlanCommand,
+				testRunVerifyCall,
+				testRunApplyCommand,
+				testRunHealthCall,
+			},
+			progress: []string{
+				"OpenTofu applied its saved plan",
+				"Application health verification passed",
+			},
+		},
+		{
+			name:        "unhealthy after apply",
+			status:      processStatusError(testRunChangesPending),
+			checkHealth: true,
+			healthError: errors.New(testRunVerificationErr),
+			want: []string{
+				testRunProvidersCommand,
+				testRunInitCommand,
+				testRunPlanCommand,
+				testRunVerifyCall,
+				testRunApplyCommand,
+				testRunHealthCall,
+			},
+			progress: []string{
+				"OpenTofu applied its saved plan",
+				"OpenTofu applied changes but application health verification failed",
+			},
+			fail: true,
+		},
+		{
+			name:        "apply error",
+			status:      processStatusError(testRunChangesPending),
+			applyError:  processStatusError(testRunPlanFailed),
+			checkHealth: true,
+			progress:    []string{"OpenTofu apply failed"},
+			want: []string{
+				testRunProvidersCommand,
+				testRunInitCommand,
+				testRunPlanCommand,
+				testRunVerifyCall,
+				testRunApplyCommand,
+			},
+			fail: true,
+		},
+		{
+			name:        "no changes",
+			checkHealth: true,
+			progress:    []string{"OpenTofu plan found no changes"},
+			want:        []string{testRunProvidersCommand, testRunInitCommand, testRunPlanCommand},
+		},
+		{
+			name:        "plan error",
+			status:      processStatusError(testRunPlanFailed),
+			checkHealth: true,
+			progress:    []string{"OpenTofu plan failed"},
+			want: []string{
+				testRunProvidersCommand,
+				testRunInitCommand,
+				testRunPlanCommand,
+			},
+			fail: true,
+		},
+		{
+			name:        "checkout changed",
+			status:      processStatusError(testRunChangesPending),
+			verifyError: errors.New(testRunCheckoutChanged),
 			want: []string{
 				testRunProvidersCommand,
 				testRunInitCommand,
@@ -115,6 +150,7 @@ func TestDeployUsesSavedPlanOnlyAfterPlanAndSourceChecks(t *testing.T) {
 			test.name,
 			func(t *testing.T) {
 				var calls []string
+				var progress bytes.Buffer
 				planPath := testRunPlanPath
 				selected := deployment{selector: testRunSelector}
 
@@ -124,11 +160,12 @@ func TestDeployUsesSavedPlanOnlyAfterPlanAndSourceChecks(t *testing.T) {
 					initReadOnly: true,
 					output:       io.Discard,
 					publishPlan:  func() error { return nil },
-					failPlan: func() error {
-						calls = append(calls, testRunReceiptCall)
-
-						return nil
-					},
+					progress: slog.New(slog.NewTextHandler(&progress, nil)).With(
+						logCommitField,
+						testRunCommit,
+						logWorkspaceField,
+						testRunSelector,
+					),
 					install: func(_ context.Context, task command) error {
 						calls = append(calls, task.args[0])
 						if !slices.Equal(
@@ -174,6 +211,14 @@ func TestDeployUsesSavedPlanOnlyAfterPlanAndSourceChecks(t *testing.T) {
 					},
 				}
 
+				if test.checkHealth {
+					job.checkHealth = func(context.Context) error {
+						calls = append(calls, testRunHealthCall)
+
+						return test.healthError
+					}
+				}
+
 				err := job.execute(t.Context())
 				if (err != nil) != test.fail || !slices.Equal(calls, test.want) {
 					t.Fatalf(
@@ -184,75 +229,24 @@ func TestDeployUsesSavedPlanOnlyAfterPlanAndSourceChecks(t *testing.T) {
 						test.fail,
 					)
 				}
-			},
-		)
-	}
-}
 
-func TestCheckoutRejectsACommitOutsideTrustedMainFirstParent(t *testing.T) {
-	for _, test := range []struct {
-		name      string
-		history   string
-		tip       string
-		wantError string
-	}{
-		{
-			name:    "first parent",
-			history: testRunNewerCommit + testRunLineSeparator + testRunCommit,
-			tip:     testRunCommit,
-		},
-		{
-			name:      "only a merged side branch",
-			history:   testRunNewerCommit,
-			tip:       testRunCommit,
-			wantError: testRunFirstParentError,
-		},
-		{
-			name:      "promotion advanced",
-			history:   testRunNewerCommit + testRunLineSeparator + testRunCommit,
-			tip:       testRunNewerCommit,
-			wantError: testRunPromotionTipError,
-		},
-	} {
-		t.Run(
-			test.name,
-			func(t *testing.T) {
-				responses := map[string]string{
-					testRunRemoteCommand:  testRunOrigin,
-					testRunHeadCommand:    testRunCommit,
-					testRunShallowCommand: testRunShallowResponse,
-					testRunFetchPrefix + testRunOrigin + testRunMainRefspecPrefix + testRunMainRef +
-						testRunBranchRefspecPrefix + testRunPromotionBranch + testRunRemoteRefspecPrefix + testRunPromotionBranch: "",
-					testRunPromotionTipPrefix + testRunPromotionBranch: test.tip,
-					testRunHistoryPrefix + testRunMainRef:              test.history,
-				}
-				git := func(_ context.Context, task command) error {
-					key := strings.Join(task.args, testRunArgumentSeparator)
-					response, exists := responses[key]
-					if !exists {
-						t.Fatalf("unexpected Git command %q", key)
+				for _, message := range test.progress {
+					if !strings.Contains(
+						progress.String(),
+						"msg=\""+message+"\" commit="+testRunCommit+" workspace="+testRunSelector,
+					) {
+						t.Fatalf(
+							"missing progress %q for %s/%s in %s",
+							message,
+							testRunSelector,
+							testRunCommit,
+							&progress,
+						)
 					}
-
-					_, err := fmt.Fprintln(task.output, response)
-
-					return err
-				}
-				result, err := verifyCheckout(
-					t.Context(),
-					git,
-					testRunOrigin,
-					testRunPromotionBranch,
-				)
-				if test.wantError != "" {
-					if err == nil || !strings.Contains(err.Error(), test.wantError) {
-						t.Fatalf("checkout verification error = %v; want %s", err, test.wantError)
-					}
-
-					return
 				}
 
-				if err != nil || result != testRunCommit {
-					t.Fatalf("checkout verification = %q, %v; want %s", result, err, testRunCommit)
+				if test.healthError != nil && !errors.Is(err, test.healthError) {
+					t.Fatalf("expected health failure after apply, got %v", err)
 				}
 			},
 		)
@@ -260,9 +254,17 @@ func TestCheckoutRejectsACommitOutsideTrustedMainFirstParent(t *testing.T) {
 }
 
 func TestPreviewWorkspaceCannotSelectDeploymentCredentials(t *testing.T) {
-	environment := []string{testRunPreviewWorkspace}
+	environment := []string{testRunPreviewWorkspace, testRunPromotionBranch}
 	err := Run(t.Context(), []string{testRunSelector}, environment, io.Discard, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), testRunPromotionError) {
+	if !errors.Is(err, errWorkspaceAndBranch) {
 		t.Fatalf("expected mismatched deployment workspace refusal, got %v", err)
+	}
+}
+
+func TestRunRejectsDifferentPromotionBranchBeforeCredentials(t *testing.T) {
+	environment := []string{testRunDeployWorkspace, testRunOtherBranch}
+	err := Run(t.Context(), []string{testRunSelector}, environment, io.Discard, io.Discard)
+	if !errors.Is(err, errWorkspaceAndBranch) {
+		t.Fatalf("expected deployment branch refusal, got %v", err)
 	}
 }

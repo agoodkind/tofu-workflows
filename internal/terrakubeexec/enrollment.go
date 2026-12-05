@@ -1,9 +1,11 @@
+// Deployment enrollment limits each executor run to an enabled workspace.
+
 package terrakubeexec
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"regexp"
 )
 
@@ -15,23 +17,22 @@ const (
 	workspaceSelectorExpression   = "^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)+$"
 	deploymentWorkspaceExpression = "^[a-z0-9]+(-[a-z0-9]+)*-deploy$"
 	enrollmentNameExpression      = "^[a-z0-9]+(-[a-z0-9]+)*$"
-	promotionBranchExpression     = "^terrakube/[a-z0-9]+(-[a-z0-9]+)*$"
 )
 
 var (
 	workspaceSelector    = regexp.MustCompile(workspaceSelectorExpression)
 	deploymentWorkspace  = regexp.MustCompile(deploymentWorkspaceExpression)
 	enrollmentName       = regexp.MustCompile(enrollmentNameExpression)
-	promotionBranch      = regexp.MustCompile(promotionBranchExpression)
 	errEnrollmentVersion = errors.New("unsupported Configs enrollment version")
 	errEnrollmentTarget  = errors.New("verified Configs enrollment does not match this deployment")
 )
 
 type enrolledDeployment struct {
-	Name            string `json:"name"`
-	Root            string `json:"root"`
-	PromotionBranch string `json:"promotion_branch"`
-	Enabled         bool   `json:"enabled"`
+	Name               string `json:"name"`
+	Root               string `json:"root"`
+	Enabled            bool   `json:"enabled"`
+	PromotionBranch    string `json:"promotion_branch"`
+	PostApplyHealthURL string `json:"post_apply_health_url"`
 }
 
 type enrollment struct {
@@ -43,17 +44,16 @@ type enrollment struct {
 }
 
 type deploymentIdentity struct {
-	service    string
-	deployment string
+	service            string
+	deployment         string
+	postApplyHealthURL *url.URL
 }
 
 func requireEnrollment(
-	ctx context.Context,
-	git commandRunner,
-	commit string,
+	readFile trackedFileReader,
 	selected deployment,
 ) (deploymentIdentity, error) {
-	raw, err := gitOutput(ctx, git, gitShowCommand, commit+gitObjectSeparator+enrollmentFile)
+	raw, err := readFile(enrollmentFile)
 	if err != nil {
 		return deploymentIdentity{}, err
 	}
@@ -81,7 +81,16 @@ func requireEnrollment(
 				return deploymentIdentity{}, errEnrollmentTarget
 			}
 
-			identity = deploymentIdentity{service: app.Name, deployment: target.Name}
+			healthURL, err := parseHealthURL(target.PostApplyHealthURL)
+			if err != nil {
+				return deploymentIdentity{}, err
+			}
+
+			identity = deploymentIdentity{
+				service:            app.Name,
+				deployment:         target.Name,
+				postApplyHealthURL: healthURL,
+			}
 		}
 	}
 

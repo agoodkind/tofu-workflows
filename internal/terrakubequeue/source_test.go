@@ -18,18 +18,19 @@ import (
 
 const (
 	queueTestRoot             = "opentofu/qa"
-	queueTestBranch           = "terrakube/tack-qa"
+	queueTestTarget           = "qa"
+	queueTestBranch           = promotionBranchPrefix + queueTestTarget
 	queueTestRootHCL          = "opentofu/qa/main.tf"
 	queueTestSharedHCL        = "opentofu/modules/shared/main.tf"
 	queueTestExternalHCL      = "external/module/main.tf"
-	queueTestServicesHCL      = "opentofu/qa/ndppd.tf"
+	queueTestServicesHCL      = "opentofu/qa/example-service.tf"
 	queueTestUnrelatedHCL     = "opentofu/modules/unrelated/main.tf"
 	queueTestSharedFile       = "opentofu/modules/shared/config"
 	queueTestLocalFile        = "opentofu/qa/input"
-	queueTestServiceFile      = "opentofu/modules/docker-guest/files/ndppd.service"
-	queueTestTemplateFile     = "opentofu/modules/docker-guest/files/ndppd.conf.tftpl"
+	queueTestServiceFile      = "opentofu/modules/example-guest/files/example.service"
+	queueTestTemplateFile     = "opentofu/modules/example-guest/files/example.conf.tftpl"
 	queueTestExternalFile     = "external/module/config"
-	queueTestPromotionRefSpec = "refs/heads/main:refs/heads/terrakube/tack-qa"
+	queueTestPromotionRefSpec = "refs/heads/main:refs/heads/" + queueTestBranch
 	queueTestMainRefSpec      = "refs/heads/main:refs/heads/main"
 )
 
@@ -122,18 +123,16 @@ func TestGitPromotionClaimsReviewedCommitsInOrder(t *testing.T) {
 	write(
 		queueTestServicesHCL,
 		`locals {
- service = file("${path.module}/../modules/docker-guest/files/ndppd.service")
- config = templatefile("${path.module}/../modules/docker-guest/files/ndppd.conf.tftpl", {})
+ service = file("${path.module}/../modules/example-guest/files/example.service")
+ config = templatefile("${path.module}/../modules/example-guest/files/example.conf.tftpl", {})
 }`,
 	)
-	write(
-		registryPath,
-		`{"version":1,"apps":[{"name":"first","repository":"org/first","deployments":[{"name":"qa","root":"opentofu/qa","promotion_branch":"terrakube/qa","environment":"qa","enabled":false,"shared_inputs":["external/shared"]}]}]}`,
-	)
+	enrollment := `{"version":1,"apps":[{"name":"first","repository":"org/first","deployments":[{"name":"qa","root":"opentofu/qa","promotion_branch":"terrakube/qa","environment":"qa","enabled":false,"shared_inputs":["external/shared"]}]}]}`
+	write(registryPath, enrollment)
 	base := commit()
 	push(queueTestPromotionRefSpec)
 	write(queueTestUnrelatedHCL, "")
-	commit()
+	unrelated := commit()
 	write(queueTestSharedFile, "first")
 	first := commit()
 	write(queueTestLocalFile, "second")
@@ -149,6 +148,8 @@ func TestGitPromotionClaimsReviewedCommitsInOrder(t *testing.T) {
 	removed := commit()
 	write(queueTestExternalFile, "new")
 	external := commit()
+	write(registryPath, enrollment+"\n")
+	enrollmentChange := commit()
 	push(queueTestMainRefSpec)
 	write(registryPath, "this unreviewed worktree content must not become deployment input")
 	entries, err := readTargets(t.Context(), local)
@@ -165,12 +166,14 @@ func TestGitPromotionClaimsReviewedCommitsInOrder(t *testing.T) {
 	}
 
 	for _, pair := range [][2]string{
-		{base, first},
+		{base, unrelated},
+		{unrelated, first},
 		{first, second},
 		{second, service},
 		{service, config},
 		{config, removed},
 		{removed, external},
+		{external, enrollmentChange},
 	} {
 		next, err := src.NextCommit(t.Context(), pair[0])
 		if err != nil || next != pair[1] {
@@ -197,7 +200,7 @@ func TestGitPromotionClaimsReviewedCommitsInOrder(t *testing.T) {
 		}
 	}
 
-	if next, err := src.NextCommit(t.Context(), external); err != nil || next != "" {
+	if next, err := src.NextCommit(t.Context(), enrollmentChange); err != nil || next != "" {
 		t.Fatalf("caught up %q: %v", next, err)
 	}
 

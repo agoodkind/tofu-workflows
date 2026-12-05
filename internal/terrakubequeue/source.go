@@ -93,7 +93,7 @@ func (g gitSource) NextCommit(ctx context.Context, current string) (string, erro
 		return "", err
 	}
 
-	var commits []string
+	var next string
 
 	for tip.Hash.String() != current {
 		if err := ctx.Err(); err != nil {
@@ -117,7 +117,7 @@ func (g gitSource) NextCommit(ctx context.Context, current string) (string, erro
 			)
 		}
 
-		commits = append(commits, tip.Hash.String())
+		next = tip.Hash.String()
 		parent, err := tip.Parent(0)
 		if err != nil {
 			return "", fmt.Errorf("read first parent of %s: %w", tip.Hash, err)
@@ -126,21 +126,7 @@ func (g gitSource) NextCommit(ctx context.Context, current string) (string, erro
 		tip = parent
 	}
 
-	slices.Reverse(commits)
-
-	for _, commit := range commits {
-		affected, err := g.affectedInRepository(ctx, repo, current, commit)
-		current = commit
-		if err != nil {
-			return "", err
-		}
-
-		if affected {
-			return commit, nil
-		}
-	}
-
-	return "", nil
+	return next, nil
 }
 
 func (g gitSource) Promote(ctx context.Context, current, next string) error {
@@ -296,7 +282,7 @@ func (source gitSource) affectedInRepository(
 		changed = append(changed, change.From.Name, change.To.Name)
 	}
 
-	paths := append(slices.Clone(source.Shared), source.Root)
+	paths := append(slices.Clone(source.Shared), source.Root, registryPath)
 	if affects(changed, paths) {
 		return true, nil
 	}

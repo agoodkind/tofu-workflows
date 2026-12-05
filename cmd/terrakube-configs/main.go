@@ -1,4 +1,4 @@
-// Command terrakube-configs deploys a promoted Configs revision.
+// Command terrakube-configs deploys a Configs main revision.
 package main
 
 import (

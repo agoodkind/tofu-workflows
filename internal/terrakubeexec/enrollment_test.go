@@ -1,43 +1,37 @@
 package terrakubeexec
 
 import (
-	"context"
-	"io"
-	"slices"
 	"strings"
 	"testing"
 )
 
 const (
-	testEnrollmentCommit  = "1234567890123456789012345678901234567890"
 	testEnrollmentCatalog = `{
 		"version":1,
 		"apps":[{
-			"name":"search",
-			"repository":"agoodkind/search",
+			"name":"catalog",
+			"repository":"example-fixture-owner/catalog",
 			"deployments":[{
-				"name":"search-qa",
-				"root":"opentofu/suburban/search-qa",
-				"promotion_branch":"terrakube/search-qa",
-				"environment":"terrakube-search-qa",
+				"name":"catalog-qa",
+				"root":"opentofu/host-a/catalog-qa",
+				"promotion_branch":"terrakube/catalog-qa",
+				"environment":"terrakube-catalog-qa",
 				"enabled":true,
 				"shared_inputs":[]
 			}]
 		}]
 	}`
 
-	testEnrollmentQAWorkspace     = "search-qa-deploy"
-	testEnrollmentProdWorkspace   = "search-prod-deploy"
-	testEnrollmentQABranch        = "terrakube/search-qa"
-	testEnrollmentProdBranch      = "terrakube/search-prod"
-	testEnrollmentSelector        = "suburban/search-qa"
-	testEnrollmentService         = "search"
-	testEnrollmentDeployment      = "search-qa"
-	testEnrollmentEnabled         = `"enabled":true`
-	testEnrollmentDisabled        = `"enabled":false`
-	testEnrollmentShowCommand     = "show"
-	testEnrollmentObjectSeparator = ":"
-	testEnrollmentFilename        = ".github/terrakube/enrollments.json"
+	testEnrollmentQAWorkspace   = "catalog-qa-deploy"
+	testEnrollmentProdWorkspace = "catalog-prod-deploy"
+	testEnrollmentQABranch      = "terrakube/catalog-qa"
+	testEnrollmentProdBranch    = "terrakube/catalog-prod"
+	testEnrollmentSelector      = "host-a/catalog-qa"
+	testEnrollmentService       = "catalog"
+	testEnrollmentDeployment    = "catalog-qa"
+	testEnrollmentEnabled       = `"enabled":true`
+	testEnrollmentDisabled      = `"enabled":false`
+	testEnrollmentFilename      = ".github/terrakube/enrollments.json"
 )
 
 func TestEnrollmentSelectsADeploymentFromTheVerifiedCommit(t *testing.T) {
@@ -62,7 +56,7 @@ func TestEnrollmentSelectsADeploymentFromTheVerifiedCommit(t *testing.T) {
 			wantError: true,
 		},
 		{
-			name:      "different branch",
+			name:      "different promotion branch",
 			workspace: testEnrollmentQAWorkspace,
 			branch:    testEnrollmentProdBranch,
 			catalog:   testEnrollmentCatalog,
@@ -84,27 +78,19 @@ func TestEnrollmentSelectsADeploymentFromTheVerifiedCommit(t *testing.T) {
 		t.Run(
 			test.name,
 			func(t *testing.T) {
-				git := func(_ context.Context, invocation command) error {
-					if !slices.Equal(
-						invocation.args,
-						[]string{
-							testEnrollmentShowCommand,
-							testEnrollmentCommit + testEnrollmentObjectSeparator + testEnrollmentFilename,
-						},
-					) {
-						t.Fatalf("expected enrollment at verified commit, got %v", invocation.args)
+				readFile := func(path string) (string, error) {
+					if path != testEnrollmentFilename {
+						t.Fatalf("read %s, want verified enrollment file", path)
 					}
 
-					_, err := io.WriteString(invocation.output, test.catalog)
-
-					return err
+					return test.catalog, nil
 				}
 				selected := deployment{
 					selector:  testEnrollmentSelector,
 					workspace: test.workspace,
 					branch:    test.branch,
 				}
-				identity, err := requireEnrollment(t.Context(), git, testEnrollmentCommit, selected)
+				identity, err := requireEnrollment(readFile, selected)
 				if (err != nil) != test.wantError {
 					t.Fatalf(
 						"requireEnrollment returned %v, expected error = %v",

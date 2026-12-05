@@ -4,6 +4,8 @@ import (
 	"errors"
 	"slices"
 	"testing"
+
+	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 )
 
 func TestEnrollmentRejectsOverlappingDeploymentAuthority(t *testing.T) {
@@ -30,6 +32,12 @@ func TestEnrollmentRejectsOverlappingDeploymentAuthority(t *testing.T) {
 			func(app *application) { app.Deployments[0].Environment = first.Environment },
 		},
 		{"promotion branch", func(app *application) { app.Deployments[0].Branch = first.Branch }},
+		{
+			"unknown failure policy",
+			func(app *application) {
+				app.Deployments[0].OnFailure = reconcile.FailurePolicy("retry")
+			},
+		},
 		{"nested root", func(app *application) { app.Deployments[0].Root = first.Root + "/nested" }},
 		{
 			"outside repository",
