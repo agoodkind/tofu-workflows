@@ -35,7 +35,10 @@ type checkoutTarget struct {
 	auth   transport.AuthMethod
 }
 
-func (target checkoutTarget) open(ctx context.Context, root string) (*git.Repository, *object.Commit, error) {
+func (target checkoutTarget) open(
+	ctx context.Context,
+	root string,
+) (*git.Repository, *object.Commit, error) {
 	repo, err := git.PlainOpen(root)
 	if err != nil {
 		return nil, nil, executionError("open Terrakube checkout", err)
@@ -46,7 +49,10 @@ func (target checkoutTarget) open(ctx context.Context, root string) (*git.Reposi
 	return repo, commit, err
 }
 
-func (target checkoutTarget) verify(ctx context.Context, repo *git.Repository) (*object.Commit, error) {
+func (target checkoutTarget) verify(
+	ctx context.Context,
+	repo *git.Repository,
+) (*object.Commit, error) {
 	remote, err := repo.Remote(gitOriginName)
 	if err != nil {
 		return nil, executionError("read Configs Git origin", err)
@@ -70,7 +76,10 @@ func (target checkoutTarget) verify(ctx context.Context, repo *git.Repository) (
 		return nil, errCheckoutBranch
 	}
 
-	promotion, err := repo.Reference(plumbing.NewRemoteReferenceName(gitOriginName, target.branch), false)
+	promotion, err := repo.Reference(
+		plumbing.NewRemoteReferenceName(gitOriginName, target.branch),
+		false,
+	)
 	if err != nil {
 		return nil, executionError("read Configs promotion branch", err)
 	}
@@ -87,7 +96,11 @@ func (target checkoutTarget) verify(ctx context.Context, repo *git.Repository) (
 	return commit, requireCleanCheckout(repo)
 }
 
-func (target checkoutTarget) fetchReviewedRefs(ctx context.Context, repo *git.Repository, remote *git.Remote) error {
+func (target checkoutTarget) fetchReviewedRefs(
+	ctx context.Context,
+	repo *git.Repository,
+	remote *git.Remote,
+) error {
 	shallow, err := repo.Storer.Shallow()
 	if err != nil {
 		return executionError("check Configs checkout history", err)
@@ -97,7 +110,9 @@ func (target checkoutTarget) fetchReviewedRefs(ctx context.Context, repo *git.Re
 		source := plumbing.NewBranchReferenceName(branch)
 		destination := plumbing.NewRemoteReferenceName(gitOriginName, branch)
 
-		return config.RefSpec(forcedRefSpecPrefix + source.String() + refSpecSeparator + destination.String())
+		return config.RefSpec(
+			forcedRefSpecPrefix + source.String() + refSpecSeparator + destination.String(),
+		)
 	}
 
 	options := &git.FetchOptions{
@@ -110,14 +125,19 @@ func (target checkoutTarget) fetchReviewedRefs(ctx context.Context, repo *git.Re
 		options.Depth = unshallowDepth
 	}
 
-	if err := remote.FetchContext(ctx, options); err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
+	if err := remote.FetchContext(ctx, options); err != nil &&
+		!errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return executionError("fetch trusted Configs main and promotion refs", err)
 	}
 
 	return nil
 }
 
-func verifiedMainCommit(ctx context.Context, repo *git.Repository, checkout plumbing.Hash) (*object.Commit, error) {
+func verifiedMainCommit(
+	ctx context.Context,
+	repo *git.Repository,
+	checkout plumbing.Hash,
+) (*object.Commit, error) {
 	main, err := repo.Reference(plumbing.NewRemoteReferenceName(gitOriginName, mainBranch), false)
 	if err != nil {
 		return nil, executionError("read trusted Configs main", err)
@@ -125,7 +145,7 @@ func verifiedMainCommit(ctx context.Context, repo *git.Repository, checkout plum
 
 	for hash := main.Hash(); ; {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, executionError("check reviewed Configs commit", err)
 		}
 
 		commit, err := repo.CommitObject(hash)
@@ -171,7 +191,11 @@ func requireCleanCheckout(repo *git.Repository) error {
 	return nil
 }
 
-func (target checkoutTarget) verifyPlannedCheckout(ctx context.Context, repo *git.Repository, planned plumbing.Hash) error {
+func (target checkoutTarget) verifyPlannedCheckout(
+	ctx context.Context,
+	repo *git.Repository,
+	planned plumbing.Hash,
+) error {
 	current, err := target.verify(ctx, repo)
 	if err != nil {
 		return err
@@ -199,9 +223,13 @@ func readTrackedFile(tree *object.Tree, path string) (string, error) {
 }
 
 var (
-	errDifferentOrigin   = errors.New("configured Git origin differs from trusted Configs source")
-	errCheckoutBranch    = errors.New("checkout uses a different branch from the enrolled promotion branch")
+	errDifferentOrigin = errors.New("configured Git origin differs from trusted Configs source")
+	errCheckoutBranch  = errors.New(
+		"checkout uses a different branch from the enrolled promotion branch",
+	)
 	errCheckoutPromotion = errors.New("checkout does not match the trusted promotion branch tip")
-	errCheckoutMain      = errors.New("promotion commit is outside Configs main first-parent history")
-	errDirtyCheckout     = errors.New("checkout has uncommitted changes")
+	errCheckoutMain      = errors.New(
+		"promotion commit is outside Configs main first-parent history",
+	)
+	errDirtyCheckout = errors.New("checkout has uncommitted changes")
 )

@@ -20,10 +20,8 @@ const (
 	cacheControlNoCache  = "no-cache"
 )
 
-var (
-	errHealthURL = errors.New(
-		"set post_apply_health_url to an HTTPS endpoint without credentials, query, or fragment",
-	)
+var errHealthURL = errors.New(
+	"set post_apply_health_url to an HTTPS endpoint without credentials, query, or fragment",
 )
 
 type healthStatusError int

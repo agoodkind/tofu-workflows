@@ -135,8 +135,18 @@ func TestPublicationFailureBlocksBothKindsOfRun(t *testing.T) {
 		t.Fatal("queue advanced after a possibly failed apply")
 	}
 
-	if err := Run(t.Context(), testBaseline, infrastructure, infrastructure,
-		&PublicationQueue{Jobs: publications, Claims: publications}, ContinueOnFailure, wait); err != nil {
+	if err := Run(
+		t.Context(),
+		testBaseline,
+		infrastructure,
+		infrastructure,
+		&PublicationQueue{
+			Jobs:   publications,
+			Claims: publications,
+		},
+		ContinueOnFailure,
+		wait,
+	); err != nil {
 		t.Fatal(err)
 	}
 
@@ -181,19 +191,43 @@ func TestLostPublicationResponseKeepsWorkspaceFenced(t *testing.T) {
 	lostResponse := errors.New("connection closed")
 	publications := &publicationState{postErr: lostResponse}
 	queue := &PublicationQueue{Jobs: publications, Claims: publications, ID: publicationID}
-	err := Run(t.Context(), testBaseline, infrastructure, infrastructure, queue, ContinueOnFailure, nil)
+	err := Run(
+		t.Context(),
+		testBaseline,
+		infrastructure,
+		infrastructure,
+		queue,
+		ContinueOnFailure,
+		nil,
+	)
 	if !errors.Is(err, lostResponse) || publications.pending != publicationID {
 		t.Fatalf("submission did not retain claim: %v, %+v", err, publications)
 	}
 
 	infrastructure.next = nextRevision
-	err = Run(t.Context(), testBaseline, infrastructure, infrastructure, queue, ContinueOnFailure, nil)
+	err = Run(
+		t.Context(),
+		testBaseline,
+		infrastructure,
+		infrastructure,
+		queue,
+		ContinueOnFailure,
+		nil,
+	)
 	if !errors.Is(err, ErrQueue) || publications.posts != 1 || infrastructure.posts != 0 {
 		t.Fatalf("advanced before seeing pending publication: %v", err)
 	}
 
 	publications.seen = true
-	err = Run(t.Context(), testBaseline, infrastructure, infrastructure, queue, ContinueOnFailure, nil)
+	err = Run(
+		t.Context(),
+		testBaseline,
+		infrastructure,
+		infrastructure,
+		queue,
+		ContinueOnFailure,
+		nil,
+	)
 	if err != nil || publications.pending != "" || publications.posts != 1 ||
 		infrastructure.posts != 1 {
 		t.Fatalf("did not recover committed publication: %v, %+v", err, publications)

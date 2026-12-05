@@ -47,7 +47,10 @@ func Run(
 	}
 
 	if !policy.Valid() {
-		return fmt.Errorf("%w: invalid job failure policy %q", ErrQueue, policy)
+		err := fmt.Errorf("%w: invalid job failure policy %q", ErrQueue, policy)
+		slog.ErrorContext(ctx, "Reject deployment failure policy", "err", err)
+
+		return err
 	}
 
 	if publicationQueue != nil {

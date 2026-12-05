@@ -59,6 +59,11 @@ const (
 )
 
 // Valid reports whether a failure policy is supported.
+//
+// Run rejects unsupported values before checking Terrakube jobs.
+//
+//   - Use PauseOnFailure when an operator must review failed jobs.
+//   - Use ContinueOnFailure to process later commits after a job fails.
 func (policy FailurePolicy) Valid() bool {
 	return policy == PauseOnFailure || policy == ContinueOnFailure
 }

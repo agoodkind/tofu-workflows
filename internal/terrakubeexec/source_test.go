@@ -91,7 +91,10 @@ func TestCheckoutUsesPromotionCommitEvenAfterMainAdvances(t *testing.T) {
 		"remote promotion mismatch blocks saved plan",
 		func(t *testing.T) {
 			setCheckoutReference(t, remote, promotion, updated)
-			if err := target.verifyPlannedCheckout(t.Context(), repo, initial); !errors.Is(err, errCheckoutPromotion) {
+			if err := target.verifyPlannedCheckout(t.Context(), repo, initial); !errors.Is(
+				err,
+				errCheckoutPromotion,
+			) {
 				t.Fatalf("verify after promotion advanced: %v", err)
 			}
 		},
@@ -101,9 +104,12 @@ func TestCheckoutUsesPromotionCommitEvenAfterMainAdvances(t *testing.T) {
 func TestCheckoutRejectsPromotionFromMergedSideBranch(t *testing.T) {
 	remotePath := t.TempDir()
 	main := plumbing.NewBranchReferenceName(mainBranch)
-	remote, err := git.PlainInitWithOptions(remotePath, &git.PlainInitOptions{
-		InitOptions: git.InitOptions{DefaultBranch: main},
-	})
+	remote, err := git.PlainInitWithOptions(
+		remotePath,
+		&git.PlainInitOptions{
+			InitOptions: git.InitOptions{DefaultBranch: main},
+		},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,12 +121,16 @@ func TestCheckoutRejectsPromotionFromMergedSideBranch(t *testing.T) {
 	commitCheckoutFile(t, remote, remotePath, testCheckoutUpdatedContent, initial, side)
 
 	checkoutPath := t.TempDir()
-	repo, err := git.PlainClone(checkoutPath, false, &git.CloneOptions{
-		URL:           remotePath,
-		ReferenceName: promotion,
-		SingleBranch:  true,
-		Depth:         1,
-	})
+	repo, err := git.PlainClone(
+		checkoutPath,
+		false,
+		&git.CloneOptions{
+			URL:           remotePath,
+			ReferenceName: promotion,
+			SingleBranch:  true,
+			Depth:         1,
+		},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +141,12 @@ func TestCheckoutRejectsPromotionFromMergedSideBranch(t *testing.T) {
 	}
 }
 
-func setCheckoutReference(t *testing.T, repo *git.Repository, ref plumbing.ReferenceName, hash plumbing.Hash) {
+func setCheckoutReference(
+	t *testing.T,
+	repo *git.Repository,
+	ref plumbing.ReferenceName,
+	hash plumbing.Hash,
+) {
 	t.Helper()
 	if err := repo.Storer.SetReference(plumbing.NewHashReference(ref, hash)); err != nil {
 		t.Fatal(err)

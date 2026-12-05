@@ -57,8 +57,12 @@ func TestCommandSelectsTargets(t *testing.T) {
 			standardOutput: "[]\n",
 		},
 		{
-			name:          "GitHub output",
-			args:          []string{"--repository", "example-fixture-owner/shop", "--github-output"},
+			name: "GitHub output",
+			args: []string{
+				"--repository",
+				"example-fixture-owner/shop",
+				"--github-output",
+			},
 			actionsOutput: "[" + qaOutput + "]",
 		},
 	}
@@ -168,7 +172,12 @@ func TestCommandRejectsInvalidCatalogOrRepository(t *testing.T) {
 		},
 		{
 			name: "duplicate repository",
-			data: strings.Replace(catalogFixture, "example-fixture-owner/example", "Example-Fixture-Owner/Shop", 1),
+			data: strings.Replace(
+				catalogFixture,
+				"example-fixture-owner/example",
+				"Example-Fixture-Owner/Shop",
+				1,
+			),
 			want: "duplicate app repository",
 		},
 		{
@@ -201,7 +210,9 @@ func TestCommandRejectsInvalidCatalogOrRepository(t *testing.T) {
 					},
 				)
 				command.SetOut(&stdout)
-				command.SetArgs(append([]string{"fixture-checkout", "--github-output"}, test.args...))
+				command.SetArgs(
+					append([]string{"fixture-checkout", "--github-output"}, test.args...),
+				)
 
 				err := command.Execute()
 				if err == nil || !strings.Contains(err.Error(), test.want) {

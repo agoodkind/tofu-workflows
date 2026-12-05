@@ -143,16 +143,26 @@ func TestQueueAffectedWritesTheResult(t *testing.T) {
 }
 
 func TestQueueMatrixWritesGitHubOutput(t *testing.T) {
-	file, err := os.CreateTemp(t.TempDir(), "outputs")
+	runnerTemp := t.TempDir()
+	file, err := os.CreateTemp(runnerTemp, "outputs")
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
 
 	t.Setenv(githubOutputVariable, file.Name())
-	output, err := execute(t, &recordingOperations{}, matrixCommandName, testCheckout, matrixDeployMode, "--"+githubOutputFlag)
+	t.Setenv(runnerTempVariable, runnerTemp)
+	output, err := execute(
+		t,
+		&recordingOperations{},
+		matrixCommandName,
+		testCheckout,
+		matrixDeployMode,
+		"--"+githubOutputFlag,
+	)
 	if err != nil || output != "" {
 		t.Fatalf("matrix output %q, error %v", output, err)
 	}
@@ -160,6 +170,31 @@ func TestQueueMatrixWritesGitHubOutput(t *testing.T) {
 	data, err := os.ReadFile(file.Name())
 	if err != nil || string(data) != targetsOutputKey+"="+testEmptyMatrixOutput {
 		t.Fatalf("GitHub output %q, error %v", data, err)
+	}
+}
+
+func TestQueueMatrixRejectsOutputOutsideRunnerTemp(t *testing.T) {
+	t.Setenv(runnerTempVariable, t.TempDir())
+	outside, err := os.CreateTemp(t.TempDir(), "outputs")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := outside.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(githubOutputVariable, outside.Name())
+	_, err = execute(
+		t,
+		&recordingOperations{},
+		matrixCommandName,
+		testCheckout,
+		matrixDeployMode,
+		"--"+githubOutputFlag,
+	)
+	if !errors.Is(err, errGitHubOutputPath) {
+		t.Fatalf("expected refusal to write outside RUNNER_TEMP, got %v", err)
 	}
 }
 
