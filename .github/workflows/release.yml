@@ -14,4 +14,4 @@ jobs:
       id-token: write
       attestations: write
     with:
-      binary: tofu-workflows terrakube-targets
+      binary: tofu-workflows terrakube-targets terrakube-queue
