@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 )
@@ -121,7 +122,18 @@ func (service Service) Matrix(
 		return entries, nil
 	}
 
-	return slices.DeleteFunc(entries, func(entry Target) bool { return !*entry.Enabled }), nil
+	_, repository, err := service.publication()
+	if err != nil {
+		return nil, err
+	}
+
+	return slices.DeleteFunc(
+		entries,
+		func(entry Target) bool {
+			return !*entry.Enabled ||
+				(repository != "" && !strings.EqualFold(repository, entry.repository))
+		},
+	), nil
 }
 
 func (service Service) deploy(
@@ -140,6 +152,15 @@ func (service Service) deploy(
 	if selected.Enabled == nil || !*selected.Enabled ||
 		selected.Environment != env(promotionEnvironmentEnv) {
 		return errDisabled
+	}
+
+	publication, sourceRepository, err := service.publication()
+	if err != nil {
+		return err
+	}
+
+	if sourceRepository != "" && !strings.EqualFold(sourceRepository, selected.repository) {
+		return errPublication
 	}
 
 	repository := env(promotionRepositoryEnv)
@@ -177,7 +198,15 @@ func (service Service) deploy(
 		return err
 	}
 
-	if err := reconcile.Run(ctx, baseline, source, api, service.deps.Wait); err != nil {
+	if err := reconcile.Run(
+		ctx,
+		baseline,
+		source,
+		api,
+		api,
+		publication,
+		service.deps.Wait,
+	); err != nil {
 		slog.ErrorContext(ctx, "advance deployment", "workspace", deployment, "err", err)
 
 		return fmt.Errorf("advance deployment %s: %w", deployment, err)

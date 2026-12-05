@@ -54,17 +54,17 @@ func (s *state) Submit(ctx context.Context, sha string) (string, error) {
 func TestLostSubmissionResponseNeverReposts(t *testing.T) {
 	ctx := t.Context()
 	s := &state{current: "initial", next: "first", err: errors.New("connection closed")}
-	if _, err := Step(ctx, "initial", s, s); err == nil {
+	if _, err := step(ctx, "initial", s, s, publicationRequest{}); err == nil {
 		t.Fatal("lost response needs reconciliation")
 	}
 
 	s.next = "second"
-	if _, err := Step(ctx, "initial", s, s); err == nil {
+	if _, err := step(ctx, "initial", s, s, publicationRequest{}); err == nil {
 		t.Fatal("unconfirmed submission must halt")
 	}
 
 	s.jobs = []Job{{ID: "19", Status: StatusRunning}}
-	if _, err := Step(ctx, "initial", s, s); err != nil {
+	if _, err := step(ctx, "initial", s, s, publicationRequest{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -74,18 +74,24 @@ func TestLostSubmissionResponseNeverReposts(t *testing.T) {
 
 	s.jobs[0].Status = StatusFailed
 	s.jobs[0].Commit = "other"
-	if _, err := Step(ctx, "initial", s, s); err == nil {
+	if _, err := step(ctx, "initial", s, s, publicationRequest{}); err == nil {
 		t.Fatal("wrong commit must halt")
 	}
 
 	s.jobs[0].Commit = "first"
-	if _, err := Step(ctx, "initial", s, s); !errors.Is(err, ErrReconcileApply) {
+	if _, err := step(
+		ctx,
+		"initial",
+		s,
+		s,
+		publicationRequest{},
+	); !errors.Is(err, ErrReconcileApply) {
 		t.Fatal("failed apply must block promotion", err)
 	}
 
 	s.planFailureVerified = true
 	s.err = nil
-	if _, err := Step(ctx, "initial", s, s); err != nil {
+	if _, err := step(ctx, "initial", s, s, publicationRequest{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -97,11 +103,11 @@ func TestLostSubmissionResponseNeverReposts(t *testing.T) {
 func TestDuplicateRecoveryStopsOneWorkspace(t *testing.T) {
 	qa := &state{current: "first", next: "second", jobs: []Job{{ID: "1"}, {ID: "2"}}}
 	prod := &state{current: "base", next: "release"}
-	if _, err := Step(t.Context(), "base", qa, qa); err == nil {
+	if _, err := step(t.Context(), "base", qa, qa, publicationRequest{}); err == nil {
 		t.Fatal("duplicate jobs must halt QA")
 	}
 
-	if _, err := Step(t.Context(), "base", prod, prod); err != nil {
+	if _, err := step(t.Context(), "base", prod, prod, publicationRequest{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -124,7 +130,7 @@ func TestRunSubmitsNextCommitWhenRunningJobFinishes(t *testing.T) {
 
 		return nil
 	}
-	if err := Run(t.Context(), "base", s, s, wait); err != nil {
+	if err := run(t.Context(), "base", s, s, wait, publicationRequest{}); err != nil {
 		t.Fatal(err)
 	}
 

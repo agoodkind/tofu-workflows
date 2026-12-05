@@ -132,30 +132,7 @@ func request[T resource | []resource](
 }
 
 func (client apiClient) Submit(ctx context.Context, sha string) (string, error) {
-	data, err := json.Marshal(envelope[resource]{Data: client.job(sha)})
-	if err != nil {
-		slog.ErrorContext(ctx, "encode Terrakube job", "error", err)
-
-		return "", fmt.Errorf("encode job: %w", err)
-	}
-
-	var response envelope[resource]
-	if err := request(
-		ctx,
-		client,
-		http.MethodPost,
-		jobAPIPath,
-		bytes.NewReader(data),
-		&response,
-	); err != nil {
-		return "", err
-	}
-
-	if response.Data.Type != jobType {
-		return "", errMissingJob
-	}
-
-	return response.Data.ID, nil
+	return client.submit(ctx, client.job(sha))
 }
 
 func (client apiClient) Lookup(ctx context.Context, sha string) ([]reconcile.Job, error) {
@@ -198,6 +175,33 @@ func (client apiClient) Lookup(ctx context.Context, sha string) ([]reconcile.Job
 	}
 
 	return jobs, nil
+}
+
+func (client apiClient) submit(ctx context.Context, job resource) (string, error) {
+	data, err := json.Marshal(envelope[resource]{Data: job})
+	if err != nil {
+		slog.ErrorContext(ctx, "encode Terrakube job", "error", err)
+
+		return "", fmt.Errorf("encode job: %w", err)
+	}
+
+	var response envelope[resource]
+	if err := request(
+		ctx,
+		client,
+		http.MethodPost,
+		jobAPIPath,
+		bytes.NewReader(data),
+		&response,
+	); err != nil {
+		return "", err
+	}
+
+	if response.Data.Type != jobType {
+		return "", errMissingJob
+	}
+
+	return response.Data.ID, nil
 }
 
 func (client apiClient) validate() error {

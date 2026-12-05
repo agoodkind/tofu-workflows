@@ -59,17 +59,12 @@ type Jobs interface {
 	VerifyFailedPlan(ctx context.Context, job Job) error
 }
 
-// Step checks the previous job before submitting the next commit.
-//
-// It reports whether any reviewed commit remains after the check.
-//
-//   - A running job keeps the next commit waiting.
-//   - A completed job lets the queue submit the next commit.
-func Step(
+func step(
 	ctx context.Context,
 	baseline string,
 	source Source,
 	jobs Jobs,
+	publication publicationRequest,
 ) (bool, error) {
 	current, err := source.Promotion(ctx)
 	if err != nil {
@@ -100,7 +95,7 @@ func Step(
 		case StatusPending, StatusQueue, StatusRunning, StatusWaitingApproval, StatusApproved:
 			next, err := findNextCommit(ctx, source, current)
 
-			return next != "", err
+			return next != "" || publication.id != "", err
 		case StatusCancelled, StatusRejected:
 			return false, ErrReconcileApply
 		case StatusCompleted, StatusNoChanges, StatusFailed:
@@ -119,8 +114,19 @@ func Step(
 	}
 
 	next, err := findNextCommit(ctx, source, current)
-	if err != nil || next == "" {
+	if err != nil {
 		return false, err
+	}
+
+	if publication.jobs != nil {
+		busy, err := publication.busy(ctx, jobs, current)
+		if err != nil || busy {
+			return busy && (next != "" || publication.id != ""), err
+		}
+	}
+
+	if next == "" {
+		return false, publication.submit(ctx, current)
 	}
 
 	if err := source.Promote(ctx, current, next); err != nil {
@@ -143,7 +149,7 @@ func Step(
 	slog.InfoContext(ctx, "submitted Terrakube job", "job", jobID, "commit", next)
 	following, err := findNextCommit(ctx, source, next)
 
-	return following != "", err
+	return following != "" || publication.id != "", err
 }
 
 func findNextCommit(ctx context.Context, source Source, current string) (string, error) {
@@ -192,21 +198,16 @@ func verifyTerminal(ctx context.Context, jobs Jobs, job Job, current string) err
 	return nil
 }
 
-// Run advances a single deployment queue in merge order.
-//
-// It calls wait before checking again if another reviewed commit remains.
-//
-//   - When the queue catches up, Run returns nil.
-//   - When a check or wait fails, Run returns the error.
-func Run(
+func run(
 	ctx context.Context,
 	baseline string,
 	source Source,
 	jobs Jobs,
 	wait func(context.Context) error,
+	publication publicationRequest,
 ) error {
 	for {
-		pending, err := Step(ctx, baseline, source, jobs)
+		pending, err := step(ctx, baseline, source, jobs, publication)
 		if err != nil || !pending {
 			return err
 		}

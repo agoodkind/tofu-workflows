@@ -61,6 +61,7 @@ type releaseAdapter struct {
 
 // Target identifies an enrolled deployment workspace.
 type Target struct {
+	repository  string
 	Name        string   `json:"name"`
 	Root        string   `json:"root"`
 	Branch      string   `json:"promotion_branch"`
@@ -148,6 +149,7 @@ func (catalog registry) targets() ([]Target, error) {
 			used[targetNameIndexPrefix+entry.Name] = true
 			used[branchIndexPrefix+entry.Branch] = true
 			used[environmentIndexPrefix+entry.Environment] = true
+			entry.repository = app.Repository
 			result = append(result, entry)
 		}
 	}
