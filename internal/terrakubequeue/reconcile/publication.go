@@ -69,6 +69,7 @@ func Run(
 func (queue *PublicationQueue) busy(
 	ctx context.Context,
 	current string,
+	next string,
 	policy FailurePolicy,
 ) (bool, error) {
 	latest, err := queue.Jobs.LatestPublication(ctx)
@@ -102,6 +103,8 @@ func (queue *PublicationQueue) busy(
 				latest.Revision,
 			)
 		}
+
+		logWaitingCommit(ctx, next, job)
 
 		return true, nil
 	case StatusCancelled, StatusRejected:

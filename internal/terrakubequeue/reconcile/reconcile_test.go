@@ -1,8 +1,11 @@
 package reconcile
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 )
 
@@ -70,7 +73,10 @@ func TestLostSubmissionResponseNeverReposts(t *testing.T) {
 	}
 
 	s.jobs[0].Commit = "first"
-	if _, err := step(ctx, "initial", s, s, nil, PauseOnFailure); !errors.Is(err, ErrReconcileApply) {
+	if _, err := step(ctx, "initial", s, s, nil, PauseOnFailure); !errors.Is(
+		err,
+		ErrReconcileApply,
+	) {
 		t.Fatal("failed apply must block promotion", err)
 	}
 
@@ -101,6 +107,11 @@ func TestDuplicateRecoveryStopsOneWorkspace(t *testing.T) {
 }
 
 func TestRunSubmitsNextCommitWhenRunningJobFinishes(t *testing.T) {
+	var progress bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&progress, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
 	s := &state{
 		current: "first",
 		next:    "second",
@@ -121,6 +132,18 @@ func TestRunSubmitsNextCommitWhenRunningJobFinishes(t *testing.T) {
 	if polls != 1 || s.posts != 1 || s.current != "second" {
 		t.Fatalf("polls %d, submissions %d, commit %s", polls, s.posts, s.current)
 	}
+
+	logs := progress.String()
+	if !strings.Contains(
+		logs,
+		`msg="Reviewed commit is waiting for its workspace" commit=second job=1 status=running`,
+	) ||
+		!strings.Contains(
+			logs,
+			`msg="Terrakube job finished" job=1 commit=first status=completed`,
+		) {
+		t.Fatalf("expected progress for both commits, got %s", logs)
+	}
 }
 
 func TestContinueAdvancesAfterAnEarlyTerminalFailure(t *testing.T) {
@@ -132,7 +155,10 @@ func TestContinueAdvancesAfterAnEarlyTerminalFailure(t *testing.T) {
 		next:    following,
 		jobs:    []Job{{ID: "1", Status: StatusCompleted}},
 	}
-	if _, err := step(t.Context(), initial, s, s, nil, ContinueOnFailure); !errors.Is(err, ErrQueue) {
+	if _, err := step(t.Context(), initial, s, s, nil, ContinueOnFailure); !errors.Is(
+		err,
+		ErrQueue,
+	) {
 		t.Fatalf("success without a recorded commit must stop: %v", err)
 	}
 
@@ -142,6 +168,10 @@ func TestContinueAdvancesAfterAnEarlyTerminalFailure(t *testing.T) {
 	}
 
 	if s.posts != 1 || s.current != following {
-		t.Fatalf("submitted %d jobs, promotion = %q; want one job for next commit", s.posts, s.current)
+		t.Fatalf(
+			"submitted %d jobs, promotion = %q; want one job for next commit",
+			s.posts,
+			s.current,
+		)
 	}
 }

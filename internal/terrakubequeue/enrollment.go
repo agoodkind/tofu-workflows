@@ -62,14 +62,15 @@ type releaseAdapter struct {
 
 // Target identifies an enrolled deployment workspace.
 type Target struct {
-	repository  string
-	Name        string                  `json:"name"`
-	Root        string                  `json:"root"`
-	Branch      string                  `json:"promotion_branch"`
-	Environment string                  `json:"environment"`
-	Enabled     *bool                   `json:"enabled"`
-	Shared      []string                `json:"shared_inputs,omitempty"`
-	OnFailure   reconcile.FailurePolicy `json:"on_failure,omitempty"`
+	repository         string
+	Name               string                  `json:"name"`
+	Root               string                  `json:"root"`
+	Branch             string                  `json:"promotion_branch"`
+	Environment        string                  `json:"environment"`
+	Enabled            *bool                   `json:"enabled"`
+	Shared             []string                `json:"shared_inputs,omitempty"`
+	OnFailure          reconcile.FailurePolicy `json:"on_failure,omitempty"`
+	PostApplyHealthURL string                  `json:"post_apply_health_url,omitempty"`
 }
 
 func validRepoPath(value string) bool {

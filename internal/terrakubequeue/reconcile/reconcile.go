@@ -20,6 +20,11 @@ const (
 	StatusFailed          Status = "failed"
 	StatusCancelled       Status = "cancelled"
 	StatusRejected        Status = "rejected"
+	waitingMessage               = "Reviewed commit is waiting for its workspace"
+	terminalMessage              = "Terrakube job finished"
+	logCommit                    = "commit"
+	logJob                       = "job"
+	logStatus                    = "status"
 )
 
 // Source reads reviewed commits and claims each promotion before job
@@ -47,7 +52,9 @@ type Status string
 type FailurePolicy string
 
 const (
-	PauseOnFailure    FailurePolicy = "pause"
+	// PauseOnFailure waits for operator intervention after a failed job.
+	PauseOnFailure FailurePolicy = "pause"
+	// ContinueOnFailure processes subsequent commits after a failed job.
 	ContinueOnFailure FailurePolicy = "continue"
 )
 
@@ -107,9 +114,12 @@ func step(
 		switch job.Status {
 		case StatusPending, StatusQueue, StatusRunning, StatusWaitingApproval, StatusApproved:
 			next, err := findNextCommit(ctx, source, current)
+			logWaitingCommit(ctx, next, job)
 
 			return next != "" || hasPublication(publication), err
 		case StatusCancelled, StatusRejected:
+			logTerminalJob(ctx, job, current)
+
 			return false, ErrReconcileApply
 		case StatusCompleted, StatusNoChanges, StatusFailed:
 			if err := verifyTerminal(ctx, job, current, policy); err != nil {
@@ -132,7 +142,7 @@ func step(
 	}
 
 	if publication != nil {
-		busy, err := publication.busy(ctx, current, policy)
+		busy, err := publication.busy(ctx, current, next, policy)
 		if err != nil || busy {
 			return busy && (next != "" || hasPublication(publication)), err
 		}
@@ -170,16 +180,31 @@ func findNextCommit(ctx context.Context, source Source, current string) (string,
 	if err != nil {
 		slog.ErrorContext(ctx, "read next reviewed commit", "commit", current, "err", err)
 
-		return next, fmt.Errorf("read next reviewed commit after %s: %w", current, err)
+		return "", fmt.Errorf("read next reviewed commit after %s: %w", current, err)
 	}
 
 	return next, nil
 }
 
+func logWaitingCommit(ctx context.Context, next string, job Job) {
+	if next != "" {
+		slog.InfoContext(
+			ctx,
+			waitingMessage,
+			logCommit,
+			next,
+			logJob,
+			job.ID,
+			logStatus,
+			job.Status,
+		)
+	}
+}
+
 func verifyTerminal(ctx context.Context, job Job, current string, policy FailurePolicy) error {
 	// A failed checkout can finish before Terrakube records its commit.
 	// The lookup already matched the job's workspace, template and claim.
-	if job.Commit != current && !(job.Status == StatusFailed && job.Commit == "") {
+	if job.Commit != current && (job.Status != StatusFailed || job.Commit != "") {
 		slog.ErrorContext(
 			ctx,
 			"unexpected executor commit",
@@ -202,6 +227,7 @@ func verifyTerminal(ctx context.Context, job Job, current string, policy Failure
 		)
 	}
 
+	logTerminalJob(ctx, job, current)
 	if job.Status != StatusFailed {
 		return nil
 	}
@@ -213,6 +239,10 @@ func verifyTerminal(ctx context.Context, job Job, current string, policy Failure
 	slog.WarnContext(ctx, "Continue after failed Terrakube job", "job", job.ID, "commit", current)
 
 	return nil
+}
+
+func logTerminalJob(ctx context.Context, job Job, commit string) {
+	slog.InfoContext(ctx, terminalMessage, logJob, job.ID, logCommit, commit, logStatus, job.Status)
 }
 
 func run(

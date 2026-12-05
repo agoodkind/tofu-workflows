@@ -5,6 +5,7 @@ package terrakubeexec
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
 	"regexp"
 )
 
@@ -27,10 +28,11 @@ var (
 )
 
 type enrolledDeployment struct {
-	Name            string `json:"name"`
-	Root            string `json:"root"`
-	Enabled         bool   `json:"enabled"`
-	PromotionBranch string `json:"promotion_branch"`
+	Name               string `json:"name"`
+	Root               string `json:"root"`
+	Enabled            bool   `json:"enabled"`
+	PromotionBranch    string `json:"promotion_branch"`
+	PostApplyHealthURL string `json:"post_apply_health_url"`
 }
 
 type enrollment struct {
@@ -42,8 +44,9 @@ type enrollment struct {
 }
 
 type deploymentIdentity struct {
-	service    string
-	deployment string
+	service            string
+	deployment         string
+	postApplyHealthURL *url.URL
 }
 
 func requireEnrollment(
@@ -78,7 +81,16 @@ func requireEnrollment(
 				return deploymentIdentity{}, errEnrollmentTarget
 			}
 
-			identity = deploymentIdentity{service: app.Name, deployment: target.Name}
+			healthURL, err := parseHealthURL(target.PostApplyHealthURL)
+			if err != nil {
+				return deploymentIdentity{}, err
+			}
+
+			identity = deploymentIdentity{
+				service:            app.Name,
+				deployment:         target.Name,
+				postApplyHealthURL: healthURL,
+			}
 		}
 	}
 

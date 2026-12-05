@@ -51,6 +51,15 @@ const (
 	logCommandField                = "command"
 	logFilesField                  = "files"
 	logOperationField              = "operation"
+	progressPlanning               = "OpenTofu is planning"
+	progressPlanFailed             = "OpenTofu plan failed"
+	progressNoChanges              = "OpenTofu plan found no changes"
+	progressApplying               = "OpenTofu is applying its saved plan"
+	progressApplyFailed            = "OpenTofu apply failed"
+	progressApplied                = "OpenTofu applied its saved plan"
+	progressCheckingHealth         = "Checking application health after apply"
+	progressHealthFailed           = "OpenTofu applied changes but application health verification failed"
+	progressHealthPassed           = "Application health verification passed"
 	lockTimeout                    = "-lock-timeout=5m"
 	changesPending                 = 2
 	selectorArgumentCount          = 1
@@ -102,7 +111,10 @@ func Run(
 		branch:    getenv(branchEnvironment),
 	}
 	if !deploymentWorkspace.MatchString(selected.workspace) ||
-		selected.branch != promotionBranchPrefix+strings.TrimSuffix(selected.workspace, deploymentWorkspaceSuffix) ||
+		selected.branch != promotionBranchPrefix+strings.TrimSuffix(
+			selected.workspace,
+			deploymentWorkspaceSuffix,
+		) ||
 		!workspaceSelector.MatchString(selected.selector) {
 		return errWorkspaceAndBranch
 	}
@@ -173,12 +185,11 @@ func deployFromCheckout(
 		return err
 	}
 
-	tree, err := commit.Tree()
+	tree, readFile, err := trackedFiles(commit)
 	if err != nil {
-		return executionError("read verified Configs tree", err)
+		return err
 	}
 
-	readFile := func(path string) (string, error) { return readTrackedFile(tree, path) }
 	identity, err := requireEnrollment(readFile, selected)
 	if err != nil {
 		return err
@@ -213,8 +224,6 @@ func deployFromCheckout(
 	gitEnvironment := append(slices.Clone(environment), gitCredentials(origin, token)...)
 	tofuEnvironment, installEnvironment := secrets.commandEnvironments(gitEnvironment, socket)
 
-	logVerifiedSource(commit.Hash.String(), selected.selector)
-
 	verify := func(ctx context.Context) error {
 		return target.verifyPlannedCheckout(ctx, repo, commit.Hash)
 	}
@@ -233,19 +242,32 @@ func deployFromCheckout(
 		verify:       verify,
 		output:       stdout,
 		publishPlan:  func() error { return publishPlanLog(paths.tmp, stdout) },
+		checkHealth:  newHealthCheck(identity.postApplyHealthURL),
+		progress:     deploymentProgress(stdout, commit.Hash.String(), selected.selector),
 	}
 
 	return job.execute(ctx)
 }
 
-func logVerifiedSource(commit, selector string) {
-	slog.Info(
-		"Verified Terrakube deployment source",
+func trackedFiles(commit *object.Commit) (*object.Tree, trackedFileReader, error) {
+	tree, err := commit.Tree()
+	if err != nil {
+		return nil, nil, executionError("read verified Configs tree", err)
+	}
+
+	return tree, func(path string) (string, error) { return readTrackedFile(tree, path) }, nil
+}
+
+func deploymentProgress(output io.Writer, commit, selector string) *slog.Logger {
+	progress := slog.New(slog.NewTextHandler(output, nil)).With(
 		logCommitField,
 		commit,
 		logWorkspaceField,
 		selector,
 	)
+	progress.Info("Verified Terrakube deployment source")
+
+	return progress
 }
 
 func providerLockTracked(tree *object.Tree, selector string) (bool, error) {
@@ -325,6 +347,8 @@ type operation struct {
 	verify       func(context.Context) error
 	output       io.Writer
 	publishPlan  func() error
+	checkHealth  func(context.Context) error
+	progress     *slog.Logger
 }
 
 func (o operation) execute(ctx context.Context) error {
@@ -349,6 +373,7 @@ func (o operation) execute(ctx context.Context) error {
 	}
 
 	plan := filepath.Join(o.paths.root, planFilename)
+	o.progress.InfoContext(ctx, progressPlanning)
 	err := o.tofu(
 		ctx,
 		tofuPlanCommand,
@@ -360,6 +385,8 @@ func (o operation) execute(ctx context.Context) error {
 	)
 	changed := errors.Is(err, processStatusError(changesPending))
 	if err != nil && !changed {
+		o.progress.InfoContext(ctx, progressPlanFailed)
+
 		return executionError("plan Configs workspace", errors.Join(err, o.publishPlan()))
 	}
 
@@ -368,6 +395,8 @@ func (o operation) execute(ctx context.Context) error {
 	}
 
 	if !changed {
+		o.progress.InfoContext(ctx, progressNoChanges)
+
 		return nil
 	}
 
@@ -375,6 +404,7 @@ func (o operation) execute(ctx context.Context) error {
 		return executionError("verify Configs source before applying its saved plan", err)
 	}
 
+	o.progress.InfoContext(ctx, progressApplying)
 	if err := o.tofu(
 		ctx,
 		tofuApplyCommand,
@@ -384,7 +414,21 @@ func (o operation) execute(ctx context.Context) error {
 		lockTimeout,
 		plan,
 	); err != nil {
+		o.progress.InfoContext(ctx, progressApplyFailed)
+
 		return executionError("apply saved Configs plan", err)
+	}
+
+	o.progress.InfoContext(ctx, progressApplied)
+	if o.checkHealth != nil {
+		o.progress.InfoContext(ctx, progressCheckingHealth)
+		if err := o.checkHealth(ctx); err != nil {
+			o.progress.InfoContext(ctx, progressHealthFailed)
+
+			return executionError(progressHealthFailed, err)
+		}
+
+		o.progress.InfoContext(ctx, progressHealthPassed)
 	}
 
 	return nil
