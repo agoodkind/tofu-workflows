@@ -58,7 +58,13 @@ type publicationClaim struct {
 	ref *plumbing.Reference
 }
 
-// ClaimPublication records a submission before the Terrakube API call.
+// ClaimPublication records a pending Terrakube submission.
+//
+// It creates a Git tag only when the remote promotion still matches revision.
+//
+// For example, claim a publication before submitting a job for revision.
+//
+//	err := source.ClaimPublication(ctx, revision, "12345-2")
 func (source gitSource) ClaimPublication(ctx context.Context, revision, publication string) error {
 	if !isCanonicalCommit(revision) || !publicationID.MatchString(publication) {
 		return errPublication
