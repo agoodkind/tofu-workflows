@@ -215,3 +215,18 @@ func TestCommandRejectsInvalidCatalogOrRepository(t *testing.T) {
 		)
 	}
 }
+
+func TestCommandReportsGitHubOutputWriteError(t *testing.T) {
+	t.Setenv(githubOutputVariable, t.TempDir())
+
+	command := newCommand(
+		func(string) ([]byte, error) { return []byte(catalogFixture), nil },
+		setGitHubOutput,
+	)
+	command.SetArgs([]string{"configs", "--github-output"})
+
+	err := command.Execute()
+	if err == nil || !strings.Contains(err.Error(), "write GITHUB_OUTPUT") {
+		t.Fatalf("error = %v, want GitHub output write error", err)
+	}
+}

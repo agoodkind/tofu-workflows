@@ -23,7 +23,10 @@ const (
 	githubOutputVariable = "GITHUB_OUTPUT"
 )
 
-var errMissingGitHubOutput = errors.New("set GITHUB_OUTPUT before using --github-output")
+var (
+	errGitHubOutput        = errors.New("write GITHUB_OUTPUT")
+	errMissingGitHubOutput = errors.New("set GITHUB_OUTPUT before using --github-output")
+)
 
 // Main runs the target selector and returns its exit status.
 //
@@ -133,7 +136,16 @@ func setGitHubOutput(key, value string) error {
 		return errMissingGitHubOutput
 	}
 
-	githubactions.SetOutput(key, value)
+	var outputErr error
+	func() {
+		defer func() {
+			if failure := recover(); failure != nil {
+				outputErr = fmt.Errorf("%w: %v", errGitHubOutput, failure)
+			}
+		}()
 
-	return nil
+		githubactions.SetOutput(key, value)
+	}()
+
+	return outputErr
 }
