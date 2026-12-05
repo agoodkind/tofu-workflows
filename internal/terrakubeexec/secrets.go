@@ -1,4 +1,4 @@
-// Each executor run resolves credentials from its workspace's 1Password vault.
+// Each executor run resolves credentials from scoped 1Password vaults for its workspace.
 
 package terrakubeexec
 
@@ -17,7 +17,7 @@ import (
 
 const (
 	nullEnvironmentRune            = '\x00'
-	secretsManifestVersion         = 1
+	secretsManifestVersion         = 2
 	awsAccessKeyVariable           = "AWS_ACCESS_KEY_ID"
 	awsSigningKeyVariable          = "AWS_SECRET_ACCESS_KEY"
 	awsSessionVariable             = "AWS_SESSION_TOKEN"
@@ -29,6 +29,7 @@ const (
 	secretReferenceScheme          = "op://"
 	referencePathSeparator         = "/"
 	jsonFileExtension              = ".json"
+	knownHostsExtension            = ".known_hosts"
 	opReadCommand                  = "read"
 	opNoNewlineFlag                = "--no-newline"
 	currentDirectoryReference      = "."
@@ -44,7 +45,6 @@ const (
 	runtimeInputsEnvironment       = "CONFIGSCTL_TOFU_SECRET_ENVIRONMENT"
 	providerAccessEnvironment      = "CONFIGS_DEPLOY_PROVIDER_TOKEN"
 	sshIdentityEnvironment         = "CONFIGS_DEPLOY_SSH_PRIVATE_KEY"
-	knownHostsEnvironment          = "CONFIGS_DEPLOY_SSH_KNOWN_HOSTS"
 	stateEncryptionEnvironment     = "TF_VAR_vault_tofu_state_passphrase"
 	maxReferenceBytes              = 65536
 	minSecretBytes                 = 16
@@ -56,7 +56,6 @@ var (
 	requiredSecrets = []string{
 		providerAccessEnvironment,
 		sshIdentityEnvironment,
-		knownHostsEnvironment,
 		stateEncryptionEnvironment,
 		awsAccessKeyVariable,
 		awsSigningKeyVariable,
@@ -76,7 +75,8 @@ type secretManifest struct {
 	Version           int               `json:"version"`
 	Service           string            `json:"service"`
 	Deployment        string            `json:"deployment"`
-	Vault             string            `json:"vault"`
+	ApplicationVault  string            `json:"application_vault"`
+	Vaults            []string          `json:"vaults"`
 	ServiceAccountEnv string            `json:"service_account_env"`
 	References        map[string]string `json:"references"`
 }
@@ -99,8 +99,8 @@ func resolveDeploymentSecrets(
 	directory string,
 	isolated []string,
 ) (deploymentSecrets, error) {
-	path := referencesDirectory + identity.service + referencePathSeparator + identity.deployment + jsonFileExtension
-	manifestText, err := readFile(path)
+	path := referencesDirectory + identity.service + referencePathSeparator + identity.deployment
+	manifestText, err := readFile(path + jsonFileExtension)
 	if err != nil {
 		slog.ErrorContext(ctx, "Read deployment secret references", slog.Any(logErrorField, err))
 
@@ -121,6 +121,15 @@ func resolveDeploymentSecrets(
 		return deploymentSecrets{}, err
 	}
 
+	knownHosts, err := readFile(path + knownHostsExtension)
+	if err != nil || strings.TrimSpace(knownHosts) == "" {
+		return deploymentSecrets{}, fmt.Errorf(
+			"%w: commit SSH host keys for %s",
+			errReference,
+			identity.deployment,
+		)
+	}
+
 	resolverEnvironment := append(
 		slices.Clone(isolated),
 		opCacheDisabledAssignment,
@@ -128,7 +137,10 @@ func resolveDeploymentSecrets(
 	)
 	client := resolver(directory, resolverEnvironment)
 
-	return readDeploymentSecrets(ctx, client, manifest.References)
+	secrets, err := readDeploymentSecrets(ctx, client, manifest.References)
+	secrets.knownHosts = strings.TrimSpace(knownHosts) + lineSeparator
+
+	return secrets, err
 }
 
 func (secrets deploymentSecrets) commandEnvironments(
@@ -155,7 +167,11 @@ func unmarshalSecretManifest(raw string, identity deploymentIdentity) (secretMan
 
 	strictErrors, decodeErr := strictjson.UnmarshalStrict([]byte(raw), &manifest)
 	if decodeErr != nil || len(strictErrors) > 0 {
-		return manifest, fmt.Errorf("%w: use version 1 manifest schema", errReference)
+		return manifest, fmt.Errorf(
+			"%w: use manifest version %d",
+			errReference,
+			secretsManifestVersion,
+		)
 	}
 
 	deploymentName := strings.ReplaceAll(
@@ -167,12 +183,16 @@ func unmarshalSecretManifest(raw string, identity deploymentIdentity) (secretMan
 		deploymentName,
 	)
 	if manifest.Version != secretsManifestVersion || manifest.Service != identity.service ||
-		manifest.Deployment != identity.deployment || manifest.Vault != identity.deployment ||
+		manifest.Deployment != identity.deployment ||
 		manifest.ServiceAccountEnv != expectedToken {
 		return manifest, fmt.Errorf(
-			"%w: service, deployment, vault and token must match verified enrollment",
+			"%w: service, deployment and token must match verified enrollment",
 			errReference,
 		)
+	}
+
+	if err := validateVaults(manifest.Vaults, manifest.ApplicationVault, identity); err != nil {
+		return manifest, err
 	}
 
 	for _, name := range requiredSecrets {
@@ -194,9 +214,9 @@ func unmarshalSecretManifest(raw string, identity deploymentIdentity) (secretMan
 			)
 		}
 
-		if !validSecretReference(reference, manifest.Vault) {
+		if !validSecretReference(reference, manifest.Vaults) {
 			return manifest, fmt.Errorf(
-				"%w: %s must reference a field in its deployment vault",
+				"%w: %s must reference a field in a declared vault",
 				errReference,
 				name,
 			)
@@ -206,14 +226,59 @@ func unmarshalSecretManifest(raw string, identity deploymentIdentity) (secretMan
 	return manifest, nil
 }
 
+func validateVaults(vaults []string, applicationVault string, identity deploymentIdentity) error {
+	seen := make(map[string]bool, len(vaults))
+	appPrefix := identity.service + deploymentNameSeparator
+	if !strings.HasPrefix(applicationVault, appPrefix) || applicationVault == appPrefix {
+		err := fmt.Errorf(
+			"%w: declare an environment vault for application %s",
+			errReference,
+			identity.service,
+		)
+		slog.Error("Validate application vault", "err", err)
+
+		return err
+	}
+
+	for _, vault := range vaults {
+		if !enrollmentName.MatchString(vault) || seen[vault] ||
+			(strings.HasPrefix(vault, appPrefix) && vault != applicationVault) {
+			err := fmt.Errorf(
+				"%w: declare distinct vaults for deployment %s",
+				errReference,
+				identity.deployment,
+			)
+			slog.Error("Validate deployment vaults", "err", err)
+
+			return err
+		}
+
+		seen[vault] = true
+	}
+
+	if !seen[applicationVault] {
+		err := fmt.Errorf(
+			"%w: include application vault in deployment %s",
+			errReference,
+			identity.deployment,
+		)
+		slog.Error("Validate application vault", "err", err)
+
+		return err
+	}
+
+	return nil
+}
+
 func allowedSecretVariable(name string) bool {
 	return tofuVariable.MatchString(name) || slices.Contains(requiredSecrets, name) ||
 		name == awsSessionVariable
 }
 
-func validSecretReference(reference, vault string) bool {
-	field, ok := strings.CutPrefix(reference, secretReferenceScheme+vault+referencePathSeparator)
-	if !ok {
+func validSecretReference(reference string, vaults []string) bool {
+	location, ok := strings.CutPrefix(reference, secretReferenceScheme)
+	vault, field, separated := strings.Cut(location, referencePathSeparator)
+	if !ok || !separated || !slices.Contains(vaults, vault) {
 		return false
 	}
 
@@ -296,8 +361,6 @@ func readDeploymentSecrets(
 			secrets.providerCredential = value
 		case sshIdentityEnvironment:
 			secrets.sshPrivateKey = value
-		case knownHostsEnvironment:
-			secrets.knownHosts = value
 		default:
 			if len(value) < minSecretBytes {
 				return deploymentSecrets{}, fmt.Errorf(

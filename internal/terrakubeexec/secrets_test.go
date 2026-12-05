@@ -14,19 +14,19 @@ const (
 	fakeToken    = "synthetic-resolver-token"
 	fakeValue    = "synthetic-field-value"
 	referencesQA = `{
-		"version":1,
+		"version":2,
 		"service":"shop",
 		"deployment":"shop-qa",
-		"vault":"shop-qa",
+		"application_vault":"shop-qa",
+		"vaults":["shop-qa","proxmox-host-a","tofu-host-a-shop-qa","fixture-deployment-tools"],
 		"service_account_env":"OP_SERVICE_ACCOUNT_TOKEN_SHOP_QA",
 		"references":{
-			"AWS_ACCESS_KEY_ID":"op://shop-qa/state/access-key-id",
-			"AWS_SECRET_ACCESS_KEY":"op://shop-qa/state/secret-access-key",
-			"CONFIGS_DEPLOY_PROVIDER_TOKEN":"op://shop-qa/providers/read-token",
-			"CONFIGS_DEPLOY_SSH_PRIVATE_KEY":"op://shop-qa/deployment-ssh/private-key",
-			"CONFIGS_DEPLOY_SSH_KNOWN_HOSTS":"op://shop-qa/deployment-ssh/known-hosts",
-			"TF_VAR_vault_shop_qa_app_password":"op://shop-qa/opentofu/app-password",
-			"TF_VAR_vault_tofu_state_passphrase":"op://shop-qa/state/encryption-passphrase"
+			"AWS_ACCESS_KEY_ID":"op://tofu-host-a-shop-qa/state/access-key-id",
+			"AWS_SECRET_ACCESS_KEY":"op://tofu-host-a-shop-qa/state/secret-access-key",
+			"CONFIGS_DEPLOY_PROVIDER_TOKEN":"op://fixture-deployment-tools/provider-releases/read-token",
+			"CONFIGS_DEPLOY_SSH_PRIVATE_KEY":"op://proxmox-host-a/deployment-ssh/private-key",
+			"TF_VAR_shop_qa_app_password":"op://shop-qa/database/app-password",
+			"TF_VAR_vault_tofu_state_passphrase":"op://tofu-host-a-shop-qa/state/encryption-passphrase"
 		}
 	}`
 
@@ -41,7 +41,7 @@ const (
 	testSecretReadCommand             = "read"
 	testSecretReadFlag                = "--no-newline"
 	testSecretReadArgumentCount       = 3
-	testSecretExpectedFieldCount      = 7
+	testSecretExpectedFieldCount      = 6
 	testSecretQAPrefix                = "op://shop-qa/"
 	testSecretProdPrefix              = "op://shop-prod/"
 	testSecretRoot                    = "/private"
@@ -53,10 +53,10 @@ const (
 	testSecretAutomationAssignment    = "TF_IN_AUTOMATION=1"
 	testSecretAWSAccessKeyVariable    = "AWS_ACCESS_KEY_ID"
 	testSecretAWSSecretKeyVariable    = "AWS_SECRET_ACCESS_KEY"
-	testSecretAppPasswordVariable     = "TF_VAR_vault_shop_qa_app_password"
+	testSecretAppPasswordVariable     = "TF_VAR_shop_qa_app_password"
 	testSecretStatePassphraseVariable = "TF_VAR_vault_tofu_state_passphrase"
 	testSecretEnvironmentVariable     = "CONFIGSCTL_TOFU_SECRET_ENVIRONMENT"
-	testSecretEnvironmentInputs       = "=AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,TF_VAR_vault_shop_qa_app_password,TF_VAR_vault_tofu_state_passphrase"
+	testSecretEnvironmentInputs       = "=AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,TF_VAR_shop_qa_app_password,TF_VAR_vault_tofu_state_passphrase"
 	testSecretGitHubTokenPrefix       = "GH_TOKEN="
 	testSecretAccessKeySuffix         = "-access-key-id"
 	testSecretSecretKeySuffix         = "-secret-access-key"
@@ -64,7 +64,8 @@ const (
 	testSecretStatePassphraseSuffix   = "-encryption-passphrase"
 	testSecretReadTokenSuffix         = "-read-token"
 	testSecretPrivateKeySuffix        = "-private-key"
-	testSecretKnownHostsSuffix        = "-known-hosts"
+	testKnownHosts                    = "host.invalid ssh-ed25519 public-key-fixture"
+	testKnownHostsPath                = ".github/terrakube/secrets/shop/shop-qa.known_hosts"
 	testSecretReferencePath           = ".github/terrakube/secrets/shop/shop-qa.json"
 	testSecretAssignmentSeparator     = "="
 	testSecretFieldSeparator          = "/"
@@ -93,14 +94,11 @@ func TestDeployResolvesOnlyItsVerifiedWorkspaceReferences(t *testing.T) {
 			if task.name != testSecretCLIPath || len(task.args) != testSecretReadArgumentCount ||
 				task.args[0] != testSecretReadCommand ||
 				task.args[1] != testSecretReadFlag ||
-				!strings.HasPrefix(task.args[2], testSecretQAPrefix) {
+				!strings.HasPrefix(task.args[2], secretReferenceScheme) {
 				t.Fatalf("unexpected 1Password command: %v", task.args)
 			}
 
-			_, field, _ := strings.Cut(
-				strings.TrimPrefix(task.args[2], testSecretQAPrefix),
-				testSecretFieldSeparator,
-			)
+			field := task.args[2][strings.LastIndex(task.args[2], testSecretFieldSeparator)+1:]
 			reads = append(reads, task.args[2])
 			_, err := io.WriteString(task.output, fakeValue+testSecretValueSeparator+field)
 
@@ -117,7 +115,12 @@ func TestDeployResolvesOnlyItsVerifiedWorkspaceReferences(t *testing.T) {
 		base,
 	)
 	if err != nil || len(reads) != testSecretExpectedFieldCount {
-		t.Fatalf("resolved %d fields, error = %v; want seven fields", len(reads), err)
+		t.Fatalf(
+			"resolved %d fields, error = %v; want %d fields",
+			len(reads),
+			err,
+			testSecretExpectedFieldCount,
+		)
 	}
 
 	assertDeploymentEnvironments(t, base, secrets)
@@ -161,7 +164,7 @@ func assertDeploymentEnvironments(t *testing.T, base []string, secrets deploymen
 	}
 
 	if secrets.sshPrivateKey != fakeValue+testSecretPrivateKeySuffix ||
-		secrets.knownHosts != fakeValue+testSecretKnownHostsSuffix {
+		secrets.knownHosts != testKnownHosts+lineSeparator {
 		t.Fatal("resolver did not return SSH inputs separately")
 	}
 }
@@ -205,6 +208,17 @@ func TestDeployRejectsInvalidWorkspaceSecretsBeforeStartingResolver(t *testing.T
 		{
 			"other vault",
 			strings.Replace(referencesQA, testSecretQAPrefix, testSecretProdPrefix, 1),
+			valid,
+			errReference,
+		},
+		{
+			"other app environment declared as a vault",
+			strings.Replace(
+				referencesQA,
+				`"vaults":["shop-qa",`,
+				`"vaults":["shop-qa","shop-prod",`,
+				1,
+			),
 			valid,
 			errReference,
 		},
@@ -280,8 +294,12 @@ func fakeReferences(t *testing.T, document string) trackedFileReader {
 	t.Helper()
 
 	return func(path string) (string, error) {
+		if path == testKnownHostsPath {
+			return testKnownHosts, nil
+		}
+
 		if path != testSecretReferencePath {
-			t.Fatalf("read %s, want verified deployment secret references", path)
+			t.Fatalf("read %s, want verified deployment secret references or SSH host keys", path)
 		}
 
 		return document, nil
