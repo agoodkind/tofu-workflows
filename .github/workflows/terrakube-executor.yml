@@ -22,7 +22,7 @@ jobs:
     env:
       EXECUTOR_IMAGE: ghcr.io/agoodkind/tofu-workflows-terrakube-executor
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Select latest published configsctl release
