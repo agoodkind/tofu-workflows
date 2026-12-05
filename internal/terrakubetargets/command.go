@@ -1,3 +1,5 @@
+// GitHub Actions uses this command to select enabled Terrakube workspaces.
+
 package terrakubetargets
 
 import (

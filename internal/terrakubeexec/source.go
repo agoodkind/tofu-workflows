@@ -1,3 +1,5 @@
+// Checkout validation restricts deployment to unchanged Configs main content.
+
 package terrakubeexec
 
 import (

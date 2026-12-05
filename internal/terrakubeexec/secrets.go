@@ -1,3 +1,5 @@
+// Each executor run resolves credentials from its workspace's 1Password vault.
+
 package terrakubeexec
 
 import (

@@ -1,3 +1,5 @@
+// Deployment enrollment limits each executor run to an enabled workspace.
+
 package terrakubeexec
 
 import (
