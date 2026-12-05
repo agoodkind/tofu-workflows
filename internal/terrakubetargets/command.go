@@ -28,7 +28,7 @@ var (
 	errMissingGitHubOutput = errors.New("set GITHUB_OUTPUT before using --github-output")
 )
 
-// Main runs the target selector and returns its exit status.
+// Main selects enabled deployment targets and returns its exit status.
 //
 // Use a local Configs checkout and optionally select a GitHub repository.
 //
@@ -81,7 +81,7 @@ func newCommand(
 		&githubOutput,
 		githubOutputFlag,
 		false,
-		"Write the targets output to GITHUB_OUTPUT",
+		"Write deployment targets to GITHUB_OUTPUT",
 	)
 
 	return command
