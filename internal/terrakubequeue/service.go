@@ -203,8 +203,7 @@ func (service Service) deploy(
 		baseline,
 		source,
 		api,
-		api,
-		publication,
+		&reconcile.PublicationQueue{Jobs: api, Claims: source, ID: publication},
 		service.deps.Wait,
 	); err != nil {
 		slog.ErrorContext(ctx, "advance deployment", "workspace", deployment, "err", err)

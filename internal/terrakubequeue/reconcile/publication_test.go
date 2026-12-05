@@ -16,6 +16,8 @@ const (
 
 type publicationState struct {
 	latest   *PublicationJob
+	pending  string
+	postErr  error
 	seen     bool
 	posts    int
 	id       string
@@ -38,9 +40,37 @@ func (s *publicationState) SubmitPublication(
 	s.posts++
 	s.revision = revision
 	s.id = id
+	if s.postErr != nil {
+		return "", s.postErr
+	}
+
 	s.seen = true
 
 	return publicationJobID, nil
+}
+
+func (s *publicationState) PendingPublication(context.Context) (string, error) {
+	return s.pending, nil
+}
+
+func (s *publicationState) ClaimPublication(_ context.Context, _, publication string) error {
+	if s.pending != "" {
+		return errors.New("publication claim already exists")
+	}
+
+	s.pending = publication
+
+	return nil
+}
+
+func (s *publicationState) ReleasePublication(_ context.Context, publication string) error {
+	if publication != s.pending {
+		return errors.New("publication claim changed")
+	}
+
+	s.pending = ""
+
+	return nil
 }
 
 func TestPublicationQueuesAtUnchangedPromotionAndDeduplicates(t *testing.T) {
@@ -57,8 +87,7 @@ func TestPublicationQueuesAtUnchangedPromotionAndDeduplicates(t *testing.T) {
 			testBaseline,
 			infrastructure,
 			infrastructure,
-			publications,
-			publicationID,
+			&PublicationQueue{Jobs: publications, Claims: publications, ID: publicationID},
 			wait,
 		); err != nil {
 			t.Fatal(err)
@@ -91,8 +120,7 @@ func TestPublicationFailureBlocksBothKindsOfRun(t *testing.T) {
 			testBaseline,
 			infrastructure,
 			infrastructure,
-			publications,
-			id,
+			&PublicationQueue{Jobs: publications, Claims: publications, ID: id},
 			wait,
 		)
 		if !errors.Is(err, ErrReconcileApply) {
@@ -125,8 +153,7 @@ func TestPublicationWaitsBehindConfigChange(t *testing.T) {
 		testBaseline,
 		infrastructure,
 		infrastructure,
-		publications,
-		publicationID,
+		&PublicationQueue{Jobs: publications, Claims: publications, ID: publicationID},
 		wait,
 	); err != nil {
 		t.Fatal(err)
@@ -134,5 +161,29 @@ func TestPublicationWaitsBehindConfigChange(t *testing.T) {
 
 	if polls != 1 || publications.posts != 1 || publications.revision != nextRevision {
 		t.Fatalf("polls %d, publications %+v", polls, publications)
+	}
+}
+
+func TestLostPublicationResponseKeepsWorkspaceFenced(t *testing.T) {
+	infrastructure := &state{current: testBaseline}
+	lostResponse := errors.New("connection closed")
+	publications := &publicationState{postErr: lostResponse}
+	queue := &PublicationQueue{Jobs: publications, Claims: publications, ID: publicationID}
+	err := Run(t.Context(), testBaseline, infrastructure, infrastructure, queue, nil)
+	if !errors.Is(err, lostResponse) || publications.pending != publicationID {
+		t.Fatalf("submission did not retain claim: %v, %+v", err, publications)
+	}
+
+	infrastructure.next = nextRevision
+	err = Run(t.Context(), testBaseline, infrastructure, infrastructure, queue, nil)
+	if !errors.Is(err, ErrQueue) || publications.posts != 1 || infrastructure.posts != 0 {
+		t.Fatalf("advanced before seeing pending publication: %v", err)
+	}
+
+	publications.seen = true
+	err = Run(t.Context(), testBaseline, infrastructure, infrastructure, queue, nil)
+	if err != nil || publications.pending != "" || publications.posts != 1 ||
+		infrastructure.posts != 1 {
+		t.Fatalf("did not recover committed publication: %v, %+v", err, publications)
 	}
 }

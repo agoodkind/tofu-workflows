@@ -296,7 +296,7 @@ func (source gitSource) affectedInRepository(
 		changed = append(changed, change.From.Name, change.To.Name)
 	}
 
-	paths := append(slices.Clone(source.Shared), source.Root)
+	paths := append(slices.Clone(source.Shared), source.Root, registryPath)
 	if affects(changed, paths) {
 		return true, nil
 	}

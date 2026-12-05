@@ -153,15 +153,7 @@ func TestFailedJobNeedsOneMatchingReceiptFromItsCompleteStepLog(t *testing.T) {
 						}, nil
 					}),
 				}
-				err := reconcile.Run(
-					t.Context(),
-					receiptInitialCommit,
-					source,
-					client,
-					nil,
-					"",
-					nil,
-				)
+				err := reconcile.Run(t.Context(), receiptInitialCommit, source, client, nil, nil)
 				if tc.advance {
 					if err != nil || jobs != 1 || source.current != receiptNextCommit {
 						t.Fatalf("expected advancement: %v, %d submissions", err, jobs)

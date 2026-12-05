@@ -126,10 +126,8 @@ func TestGitPromotionClaimsReviewedCommitsInOrder(t *testing.T) {
  config = templatefile("${path.module}/../modules/docker-guest/files/ndppd.conf.tftpl", {})
 }`,
 	)
-	write(
-		registryPath,
-		`{"version":1,"apps":[{"name":"first","repository":"org/first","deployments":[{"name":"qa","root":"opentofu/qa","promotion_branch":"terrakube/qa","environment":"qa","enabled":false,"shared_inputs":["external/shared"]}]}]}`,
-	)
+	enrollment := `{"version":1,"apps":[{"name":"first","repository":"org/first","deployments":[{"name":"qa","root":"opentofu/qa","promotion_branch":"terrakube/qa","environment":"qa","enabled":false,"shared_inputs":["external/shared"]}]}]}`
+	write(registryPath, enrollment)
 	base := commit()
 	push(queueTestPromotionRefSpec)
 	write(queueTestUnrelatedHCL, "")
@@ -149,6 +147,8 @@ func TestGitPromotionClaimsReviewedCommitsInOrder(t *testing.T) {
 	removed := commit()
 	write(queueTestExternalFile, "new")
 	external := commit()
+	write(registryPath, enrollment+"\n")
+	enrollmentChange := commit()
 	push(queueTestMainRefSpec)
 	write(registryPath, "this unreviewed worktree content must not become deployment input")
 	entries, err := readTargets(t.Context(), local)
@@ -171,6 +171,7 @@ func TestGitPromotionClaimsReviewedCommitsInOrder(t *testing.T) {
 		{service, config},
 		{config, removed},
 		{removed, external},
+		{external, enrollmentChange},
 	} {
 		next, err := src.NextCommit(t.Context(), pair[0])
 		if err != nil || next != pair[1] {
@@ -197,7 +198,7 @@ func TestGitPromotionClaimsReviewedCommitsInOrder(t *testing.T) {
 		}
 	}
 
-	if next, err := src.NextCommit(t.Context(), external); err != nil || next != "" {
+	if next, err := src.NextCommit(t.Context(), enrollmentChange); err != nil || next != "" {
 		t.Fatalf("caught up %q: %v", next, err)
 	}
 

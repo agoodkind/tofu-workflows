@@ -19,53 +19,50 @@ type Publications interface {
 	SubmitPublication(ctx context.Context, revision, publication string) (string, error)
 }
 
-type publicationRequest struct {
-	id   string
-	jobs Publications
+// PublicationQueue tracks requests until Terrakube confirms each submission.
+type PublicationQueue struct {
+	Jobs   Publications
+	Claims PublicationClaims
+	ID     string
 }
 
 // Run deploys reviewed infrastructure and image publications in one workspace.
+//
 // It checks earlier jobs before submitting another one.
-// For example, publication "12345-2" can start another plan for the same
-// reviewed Configs revision.
+//
+// For example, reconcile a publication for an unchanged Configs revision.
+//
+//	err := Run(ctx, baseline, source, jobs, publicationQueue, wait)
 func Run(
 	ctx context.Context,
 	baseline string,
 	source Source,
 	jobs Jobs,
-	publications Publications,
-	publication string,
+	publicationQueue *PublicationQueue,
 	wait func(context.Context) error,
 ) error {
-	if publication != "" {
-		exists, err := publications.HasPublication(ctx, publication)
-		if err != nil {
-			slog.ErrorContext(ctx, "look up submitted image publication", "error", err)
-
-			return fmt.Errorf("look up publication %s: %w", publication, err)
+	if publicationQueue != nil {
+		if err := publicationQueue.confirmPending(ctx); err != nil {
+			return err
 		}
 
-		if exists {
-			publication = ""
+		queue := *publicationQueue
+		if err := queue.skipSubmitted(ctx); err != nil {
+			return err
 		}
+
+		publicationQueue = &queue
 	}
 
-	return run(
-		ctx,
-		baseline,
-		source,
-		jobs,
-		wait,
-		publicationRequest{id: publication, jobs: publications},
-	)
+	return run(ctx, baseline, source, jobs, wait, publicationQueue)
 }
 
-func (request publicationRequest) busy(
+func (queue *PublicationQueue) busy(
 	ctx context.Context,
 	jobs Jobs,
 	current string,
 ) (bool, error) {
-	latest, err := request.jobs.LatestPublication(ctx)
+	latest, err := queue.Jobs.LatestPublication(ctx)
 	if err != nil {
 		slog.ErrorContext(ctx, "read latest image job", "error", err)
 
@@ -129,27 +126,22 @@ func (request publicationRequest) busy(
 	return false, nil
 }
 
-func (request publicationRequest) submit(ctx context.Context, revision string) error {
-	if request.id == "" {
+func (queue *PublicationQueue) submit(ctx context.Context, revision string) error {
+	if queue == nil || queue.ID == "" {
 		return nil
 	}
 
-	exists, err := request.jobs.HasPublication(ctx, request.id)
-	if err != nil {
-		slog.ErrorContext(ctx, "check existing image publication", "error", err)
+	if err := queue.Claims.ClaimPublication(ctx, revision, queue.ID); err != nil {
+		slog.ErrorContext(ctx, "claim image publication", "err", err)
 
-		return fmt.Errorf("check publication %s: %w", request.id, err)
+		return fmt.Errorf("claim publication %s: %w", queue.ID, err)
 	}
 
-	if exists {
-		return nil
-	}
-
-	job, err := request.jobs.SubmitPublication(ctx, revision, request.id)
+	job, err := queue.Jobs.SubmitPublication(ctx, revision, queue.ID)
 	if err != nil {
 		slog.ErrorContext(ctx, "submit image publication", "error", err)
 
-		return fmt.Errorf("queue publication %s for %s: %w", request.id, revision, err)
+		return fmt.Errorf("queue publication %s for %s: %w", queue.ID, revision, err)
 	}
 
 	if job == "" {
@@ -157,7 +149,7 @@ func (request publicationRequest) submit(ctx context.Context, revision string) e
 			ctx,
 			"image publication response omitted job ID",
 			"publication",
-			request.id,
+			queue.ID,
 			"err",
 			ErrQueue,
 		)
@@ -165,7 +157,7 @@ func (request publicationRequest) submit(ctx context.Context, revision string) e
 		return fmt.Errorf(
 			"%w: Terrakube did not return a job ID for publication %s",
 			ErrQueue,
-			request.id,
+			queue.ID,
 		)
 	}
 
@@ -177,7 +169,7 @@ func (request publicationRequest) submit(ctx context.Context, revision string) e
 		"commit",
 		revision,
 		"publication",
-		request.id,
+		queue.ID,
 	)
 
 	return nil

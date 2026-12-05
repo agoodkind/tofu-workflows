@@ -64,7 +64,7 @@ func step(
 	baseline string,
 	source Source,
 	jobs Jobs,
-	publication publicationRequest,
+	publication *PublicationQueue,
 ) (bool, error) {
 	current, err := source.Promotion(ctx)
 	if err != nil {
@@ -95,7 +95,7 @@ func step(
 		case StatusPending, StatusQueue, StatusRunning, StatusWaitingApproval, StatusApproved:
 			next, err := findNextCommit(ctx, source, current)
 
-			return next != "" || publication.id != "", err
+			return next != "" || hasPublication(publication), err
 		case StatusCancelled, StatusRejected:
 			return false, ErrReconcileApply
 		case StatusCompleted, StatusNoChanges, StatusFailed:
@@ -118,10 +118,10 @@ func step(
 		return false, err
 	}
 
-	if publication.jobs != nil {
+	if publication != nil {
 		busy, err := publication.busy(ctx, jobs, current)
 		if err != nil || busy {
-			return busy && (next != "" || publication.id != ""), err
+			return busy && (next != "" || hasPublication(publication)), err
 		}
 	}
 
@@ -149,7 +149,7 @@ func step(
 	slog.InfoContext(ctx, "submitted Terrakube job", "job", jobID, "commit", next)
 	following, err := findNextCommit(ctx, source, next)
 
-	return following != "" || publication.id != "", err
+	return following != "" || hasPublication(publication), err
 }
 
 func findNextCommit(ctx context.Context, source Source, current string) (string, error) {
@@ -204,7 +204,7 @@ func run(
 	source Source,
 	jobs Jobs,
 	wait func(context.Context) error,
-	publication publicationRequest,
+	publication *PublicationQueue,
 ) error {
 	for {
 		pending, err := step(ctx, baseline, source, jobs, publication)
