@@ -1,4 +1,4 @@
-# GitHub publishes command binaries for consumers that install the latest release.
+# GitHub publishes release binaries for workspace selection and deployment input validation.
 name: Release
 
 on:
