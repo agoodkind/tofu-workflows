@@ -8,15 +8,7 @@ import (
 	"github.com/agoodkind/tofu-workflows/internal/terrakubeexec"
 )
 
-const (
-	successStatus  = 0
-	statusLogField = "status"
-)
-
 func main() {
-	status := terrakubeexec.Main(os.Args)
-	if status != successStatus {
-		slog.Debug("Terrakube deployment exited", statusLogField, status)
-		os.Exit(status)
-	}
+	slog.Debug("Starting Terrakube deployment")
+	os.Exit(terrakubeexec.Main(os.Args))
 }

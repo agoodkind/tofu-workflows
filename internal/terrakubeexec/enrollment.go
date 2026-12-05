@@ -60,7 +60,7 @@ func requireEnrollment(
 
 	var catalog enrollment
 	if err := json.Unmarshal([]byte(raw), &catalog); err != nil {
-		return deploymentIdentity{}, executionError("decode the verified Configs enrollment", err)
+		return deploymentIdentity{}, executionError("decode verified Configs enrollment", err)
 	}
 
 	if catalog.Version != enrollmentVersion {

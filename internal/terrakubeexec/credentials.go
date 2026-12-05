@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -103,7 +104,13 @@ func prepareSSH(
 	key string,
 	knownHosts string,
 ) (string, func(), error) {
-	if err := os.WriteFile(filepath.Join(paths.home, sshDirectory, knownHostsFilename), []byte(knownHosts), privateMode); err != nil {
+	slog.DebugContext(ctx, "Prepare isolated SSH credentials")
+
+	if err := os.WriteFile(
+		filepath.Join(paths.home, sshDirectory, knownHostsFilename),
+		[]byte(knownHosts),
+		privateMode,
+	); err != nil {
 		return "", nil, executionError("write protected SSH known hosts file", err)
 	}
 
@@ -112,7 +119,11 @@ func prepareSSH(
 	start := runner(dir, environment, nil)
 	if err := start(
 		ctx,
-		command{name: sshAgentPath, args: []string{sshAgentShellFlag, sshAgentSocketFlag, socket}, output: &response},
+		command{
+			name:   sshAgentPath,
+			args:   []string{sshAgentShellFlag, sshAgentSocketFlag, socket},
+			output: &response,
+		},
 	); err != nil {
 		return "", nil, executionError("start private SSH agent", err)
 	}

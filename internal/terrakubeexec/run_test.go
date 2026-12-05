@@ -62,28 +62,53 @@ func TestDeployUsesSavedPlanOnlyAfterPlanAndSourceChecks(t *testing.T) {
 		{
 			name:   "changes",
 			status: processStatusError(testRunChangesPending),
-			want:   []string{testRunProvidersCommand, testRunInitCommand, testRunPlanCommand, testRunVerifyCall, testRunApplyCommand},
+			want: []string{
+				testRunProvidersCommand,
+				testRunInitCommand,
+				testRunPlanCommand,
+				testRunVerifyCall,
+				testRunApplyCommand,
+			},
 		},
 		{
 			name:       "apply error cannot emit a plan receipt",
 			status:     processStatusError(testRunChangesPending),
 			applyError: processStatusError(testRunPlanFailed),
-			want:       []string{testRunProvidersCommand, testRunInitCommand, testRunPlanCommand, testRunVerifyCall, testRunApplyCommand},
-			fail:       true,
+			want: []string{
+				testRunProvidersCommand,
+				testRunInitCommand,
+				testRunPlanCommand,
+				testRunVerifyCall,
+				testRunApplyCommand,
+			},
+			fail: true,
 		},
-		{name: "no changes", want: []string{testRunProvidersCommand, testRunInitCommand, testRunPlanCommand}},
+		{
+			name: "no changes",
+			want: []string{testRunProvidersCommand, testRunInitCommand, testRunPlanCommand},
+		},
 		{
 			name:   "plan error",
 			status: processStatusError(testRunPlanFailed),
-			want:   []string{testRunProvidersCommand, testRunInitCommand, testRunPlanCommand, testRunReceiptCall},
-			fail:   true,
+			want: []string{
+				testRunProvidersCommand,
+				testRunInitCommand,
+				testRunPlanCommand,
+				testRunReceiptCall,
+			},
+			fail: true,
 		},
 		{
 			name:        "promotion changed",
 			status:      processStatusError(testRunChangesPending),
 			verifyError: errors.New(testRunPromotionChanged),
-			want:        []string{testRunProvidersCommand, testRunInitCommand, testRunPlanCommand, testRunVerifyCall},
-			fail:        true,
+			want: []string{
+				testRunProvidersCommand,
+				testRunInitCommand,
+				testRunPlanCommand,
+				testRunVerifyCall,
+			},
+			fail: true,
 		},
 	} {
 		t.Run(
@@ -106,7 +131,10 @@ func TestDeployUsesSavedPlanOnlyAfterPlanAndSourceChecks(t *testing.T) {
 					},
 					install: func(_ context.Context, task command) error {
 						calls = append(calls, task.args[0])
-						if !slices.Equal(task.args, []string{testRunProvidersCommand, testRunInstallCommand}) {
+						if !slices.Equal(
+							task.args,
+							[]string{testRunProvidersCommand, testRunInstallCommand},
+						) {
 							t.Fatalf("unexpected provider command: %v", task.args)
 						}
 
@@ -124,7 +152,7 @@ func TestDeployUsesSavedPlanOnlyAfterPlanAndSourceChecks(t *testing.T) {
 						case testRunInitCommand:
 							if !slices.Contains(task.args, testRunReadonlyFlag) {
 								t.Fatalf(
-									"initialization did not protect the tracked lock file: %v",
+									"initialization did not protect tracked lock file: %v",
 									task.args,
 								)
 							}
@@ -136,7 +164,7 @@ func TestDeployUsesSavedPlanOnlyAfterPlanAndSourceChecks(t *testing.T) {
 							return test.status
 						case testRunApplyCommand:
 							if task.args[len(task.args)-1] != planPath {
-								t.Fatalf("apply did not use the saved plan: %v", task.args)
+								t.Fatalf("apply did not use saved plan: %v", task.args)
 							}
 
 							return test.applyError
@@ -168,7 +196,11 @@ func TestCheckoutRejectsACommitOutsideTrustedMainFirstParent(t *testing.T) {
 		tip       string
 		wantError string
 	}{
-		{name: "first parent", history: testRunNewerCommit + testRunLineSeparator + testRunCommit, tip: testRunCommit},
+		{
+			name:    "first parent",
+			history: testRunNewerCommit + testRunLineSeparator + testRunCommit,
+			tip:     testRunCommit,
+		},
 		{
 			name:      "only a merged side branch",
 			history:   testRunNewerCommit,
@@ -205,7 +237,12 @@ func TestCheckoutRejectsACommitOutsideTrustedMainFirstParent(t *testing.T) {
 
 					return err
 				}
-				result, err := verifyCheckout(t.Context(), git, testRunOrigin, testRunPromotionBranch)
+				result, err := verifyCheckout(
+					t.Context(),
+					git,
+					testRunOrigin,
+					testRunPromotionBranch,
+				)
 				if test.wantError != "" {
 					if err == nil || !strings.Contains(err.Error(), test.wantError) {
 						t.Fatalf("checkout verification error = %v; want %s", err, test.wantError)

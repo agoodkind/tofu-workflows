@@ -52,7 +52,13 @@ func verifyCheckout(ctx context.Context, git commandRunner, origin, branch strin
 		return "", errDifferentOrigin
 	}
 
-	commit, err := gitOutput(ctx, git, gitRevisionParseCommand, gitVerifyRevisionFlag, gitHeadCommitRef)
+	commit, err := gitOutput(
+		ctx,
+		git,
+		gitRevisionParseCommand,
+		gitVerifyRevisionFlag,
+		gitHeadCommitRef,
+	)
 	if err != nil {
 		return "", err
 	}
@@ -116,6 +122,25 @@ func requireCleanCheckout(ctx context.Context, git commandRunner) error {
 	return nil
 }
 
+func verifyPlannedCheckout(
+	ctx context.Context,
+	git commandRunner,
+	origin string,
+	branch string,
+	commit string,
+) error {
+	current, err := verifyCheckout(ctx, git, origin, branch)
+	if err != nil {
+		return err
+	}
+
+	if current != commit {
+		return errCheckoutChanged
+	}
+
+	return requireCleanCheckout(ctx, git)
+}
+
 func excludeExecutorFiles(checkout string) error {
 	directory := filepath.Join(checkout, gitMetadataDirectory, gitInfoDirectory)
 	if err := os.MkdirAll(directory, privateDirectoryMode); err != nil {
@@ -140,13 +165,11 @@ func excludeExecutorFiles(checkout string) error {
 }
 
 var (
-	errDifferentOrigin = errors.New(
-		"configured Git origin differs from the trusted Configs source",
-	)
+	errDifferentOrigin  = errors.New("configured Git origin differs from trusted Configs source")
 	errInvalidCommit    = errors.New("invalid Configs commit from Git")
-	errPromotionChanged = errors.New("checkout does not match the remote promotion branch tip")
+	errPromotionChanged = errors.New("checkout does not match remote promotion branch tip")
 	errMainHistory      = errors.New(
-		"checkout commit is not on the first-parent history of Configs main",
+		"checkout commit is not on first-parent history of Configs main",
 	)
-	errDirtyCheckout = errors.New("the Configs checkout has uncommitted changes")
+	errDirtyCheckout = errors.New("checkout has uncommitted changes")
 )

@@ -72,34 +72,55 @@ func TestEnrollmentSelectsADeploymentFromTheVerifiedCommit(t *testing.T) {
 			name:      "disabled deployment",
 			workspace: testEnrollmentQAWorkspace,
 			branch:    testEnrollmentQABranch,
-			catalog:   strings.Replace(testEnrollmentCatalog, testEnrollmentEnabled, testEnrollmentDisabled, 1),
+			catalog: strings.Replace(
+				testEnrollmentCatalog,
+				testEnrollmentEnabled,
+				testEnrollmentDisabled,
+				1,
+			),
 			wantError: true,
 		},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			git := func(_ context.Context, invocation command) error {
-				if !slices.Equal(invocation.args, []string{testEnrollmentShowCommand, testEnrollmentCommit + testEnrollmentObjectSeparator + testEnrollmentFilename}) {
-					t.Fatalf("expected the enrollment at the verified commit, got %v", invocation.args)
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				git := func(_ context.Context, invocation command) error {
+					if !slices.Equal(
+						invocation.args,
+						[]string{
+							testEnrollmentShowCommand,
+							testEnrollmentCommit + testEnrollmentObjectSeparator + testEnrollmentFilename,
+						},
+					) {
+						t.Fatalf("expected enrollment at verified commit, got %v", invocation.args)
+					}
+
+					_, err := io.WriteString(invocation.output, test.catalog)
+
+					return err
+				}
+				selected := deployment{
+					selector:  testEnrollmentSelector,
+					workspace: test.workspace,
+					branch:    test.branch,
+				}
+				identity, err := requireEnrollment(t.Context(), git, testEnrollmentCommit, selected)
+				if (err != nil) != test.wantError {
+					t.Fatalf(
+						"requireEnrollment returned %v, expected error = %v",
+						err,
+						test.wantError,
+					)
 				}
 
-				_, err := io.WriteString(invocation.output, test.catalog)
-
-				return err
-			}
-			selected := deployment{
-				selector:  testEnrollmentSelector,
-				workspace: test.workspace,
-				branch:    test.branch,
-			}
-			identity, err := requireEnrollment(t.Context(), git, testEnrollmentCommit, selected)
-			if (err != nil) != test.wantError {
-				t.Fatalf("requireEnrollment returned %v, expected error = %v", err, test.wantError)
-			}
-
-			expected := deploymentIdentity{service: testEnrollmentService, deployment: testEnrollmentDeployment}
-			if !test.wantError && identity != expected {
-				t.Fatalf("deployment identity = %+v; want %+v", identity, expected)
-			}
-		})
+				expected := deploymentIdentity{
+					service:    testEnrollmentService,
+					deployment: testEnrollmentDeployment,
+				}
+				if !test.wantError && identity != expected {
+					t.Fatalf("deployment identity = %+v; want %+v", identity, expected)
+				}
+			},
+		)
 	}
 }

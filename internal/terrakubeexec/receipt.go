@@ -35,11 +35,11 @@ var (
 func (r deploymentReceipt) write(output io.Writer) error {
 	body, err := json.Marshal(r)
 	if err != nil {
-		return executionError("encode the Terrakube deployment result", err)
+		return executionError("encode Terrakube deployment result", err)
 	}
 
 	if _, err := fmt.Fprintf(output, receiptLineFormat, receiptPrefix, body); err != nil {
-		return executionError("write the Terrakube deployment result", err)
+		return executionError("write Terrakube deployment result", err)
 	}
 
 	return nil

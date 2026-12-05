@@ -83,18 +83,27 @@ func TestDeployResolvesOnlyItsVerifiedWorkspaceReferences(t *testing.T) {
 	base := []string{testSecretHomeAssignment, testSecretPathAssignment}
 	var reads []string
 	resolver := func(directory string, environment []string) commandRunner {
-		want := append(slices.Clone(base), testSecretCacheAssignment, testSecretGenericTokenName+testSecretAssignmentSeparator+fakeToken)
+		want := append(
+			slices.Clone(base),
+			testSecretCacheAssignment,
+			testSecretGenericTokenName+testSecretAssignmentSeparator+fakeToken,
+		)
 		if directory != testSecretRoot || !slices.Equal(environment, want) {
-			t.Fatal("the resolver did not receive exactly its isolated environment and account")
+			t.Fatal("resolver did not receive exactly its isolated environment and account")
 		}
 
 		return func(_ context.Context, task command) error {
-			if task.name != testSecretCLIPath || len(task.args) != testSecretReadArgumentCount || task.args[0] != testSecretReadCommand ||
-				task.args[1] != testSecretReadFlag || !strings.HasPrefix(task.args[2], testSecretQAPrefix) {
+			if task.name != testSecretCLIPath || len(task.args) != testSecretReadArgumentCount ||
+				task.args[0] != testSecretReadCommand ||
+				task.args[1] != testSecretReadFlag ||
+				!strings.HasPrefix(task.args[2], testSecretQAPrefix) {
 				t.Fatalf("unexpected 1Password command: %v", task.args)
 			}
 
-			_, field, _ := strings.Cut(strings.TrimPrefix(task.args[2], testSecretQAPrefix), testSecretFieldSeparator)
+			_, field, _ := strings.Cut(
+				strings.TrimPrefix(task.args[2], testSecretQAPrefix),
+				testSecretFieldSeparator,
+			)
 			reads = append(reads, task.args[2])
 			_, err := io.WriteString(task.output, fakeValue+testSecretValueSeparator+field)
 
@@ -102,9 +111,14 @@ func TestDeployResolvesOnlyItsVerifiedWorkspaceReferences(t *testing.T) {
 		}
 	}
 	secrets, err := resolveDeploymentSecrets(
-		t.Context(), fakeReferences(t, referencesQA), referenceCommit,
+		t.Context(),
+		fakeReferences(t, referencesQA),
+		referenceCommit,
 		deploymentIdentity{service: testSecretService, deployment: testSecretQADeployment},
-		workspace, resolver, testSecretRoot, base,
+		workspace,
+		resolver,
+		testSecretRoot,
+		base,
 	)
 	if err != nil || len(reads) != testSecretExpectedFieldCount {
 		t.Fatalf("resolved %d fields, error = %v; want seven fields", len(reads), err)
@@ -120,21 +134,39 @@ func assertDeploymentEnvironments(t *testing.T, base []string, secrets deploymen
 	expectedTofu := append(
 		slices.Clone(common),
 		testSecretAWSAccessKeyVariable+testSecretAssignmentSeparator+fakeValue+testSecretAccessKeySuffix,
-		strings.Join([]string{testSecretAWSSecretKeyVariable, fakeValue + testSecretSecretKeySuffix}, testSecretAssignmentSeparator),
-		strings.Join([]string{testSecretAppPasswordVariable, fakeValue + testSecretAppPasswordSuffix}, testSecretAssignmentSeparator),
-		strings.Join([]string{testSecretStatePassphraseVariable, fakeValue + testSecretStatePassphraseSuffix}, testSecretAssignmentSeparator),
+		strings.Join(
+			[]string{testSecretAWSSecretKeyVariable, fakeValue + testSecretSecretKeySuffix},
+			testSecretAssignmentSeparator,
+		),
+		strings.Join(
+			[]string{testSecretAppPasswordVariable, fakeValue + testSecretAppPasswordSuffix},
+			testSecretAssignmentSeparator,
+		),
+		strings.Join(
+			[]string{
+				testSecretStatePassphraseVariable,
+				fakeValue + testSecretStatePassphraseSuffix,
+			},
+			testSecretAssignmentSeparator,
+		),
 		testSecretEnvironmentVariable+testSecretEnvironmentInputs,
 	)
 	if !slices.Equal(tofu, expectedTofu) {
-		t.Fatal("configsctl OpenTofu environment omitted a declared input or included unrelated credentials")
+		t.Fatal(
+			"configsctl OpenTofu environment omitted a declared input or included unrelated credentials",
+		)
 	}
 
-	if !slices.Equal(install, append(common, testSecretGitHubTokenPrefix+fakeValue+testSecretReadTokenSuffix)) {
+	if !slices.Equal(
+		install,
+		append(common, testSecretGitHubTokenPrefix+fakeValue+testSecretReadTokenSuffix),
+	) {
 		t.Fatal("configsctl provider installation received unexpected credentials")
 	}
 
-	if secrets.sshKey != fakeValue+testSecretPrivateKeySuffix || secrets.sshKnownHosts != fakeValue+testSecretKnownHostsSuffix {
-		t.Fatal("the resolver did not return the SSH inputs separately")
+	if secrets.sshPrivateKey != fakeValue+testSecretPrivateKeySuffix ||
+		secrets.knownHosts != fakeValue+testSecretKnownHostsSuffix {
+		t.Fatal("resolver did not return SSH inputs separately")
 	}
 }
 
@@ -147,27 +179,77 @@ func TestDeployRejectsInvalidWorkspaceSecretsBeforeStartingResolver(t *testing.T
 		wantError   error
 	}{
 		{"missing token", referencesQA, nil, errResolverScope},
-		{"wrong workspace token", referencesQA, []string{testSecretProdTokenName + testSecretAssignmentSeparator + fakeToken}, errResolverScope},
-		{"generic token", referencesQA, []string{testSecretGenericTokenName + testSecretAssignmentSeparator + fakeToken}, errResolverScope},
-		{"two workspace tokens", referencesQA, append(slices.Clone(valid), testSecretProdTokenName+testSecretAssignmentSeparator+fakeToken), errResolverScope},
-		{"other deployment", strings.ReplaceAll(referencesQA, testSecretQADeployment, testSecretProdDeployment), valid, errReference},
-		{"other vault", strings.Replace(referencesQA, testSecretQAPrefix, testSecretProdPrefix, 1), valid, errReference},
-		{"resolver token reference", strings.Replace(referencesQA, testSecretAppPasswordVariable, testSecretGenericTokenName, 1), valid, errReference},
+		{
+			"wrong workspace token",
+			referencesQA,
+			[]string{testSecretProdTokenName + testSecretAssignmentSeparator + fakeToken},
+			errResolverScope,
+		},
+		{
+			"generic token",
+			referencesQA,
+			[]string{testSecretGenericTokenName + testSecretAssignmentSeparator + fakeToken},
+			errResolverScope,
+		},
+		{
+			"two workspace tokens",
+			referencesQA,
+			append(
+				slices.Clone(valid),
+				testSecretProdTokenName+testSecretAssignmentSeparator+fakeToken,
+			),
+			errResolverScope,
+		},
+		{
+			"other deployment",
+			strings.ReplaceAll(referencesQA, testSecretQADeployment, testSecretProdDeployment),
+			valid,
+			errReference,
+		},
+		{
+			"other vault",
+			strings.Replace(referencesQA, testSecretQAPrefix, testSecretProdPrefix, 1),
+			valid,
+			errReference,
+		},
+		{
+			"resolver token reference",
+			strings.Replace(
+				referencesQA,
+				testSecretAppPasswordVariable,
+				testSecretGenericTokenName,
+				1,
+			),
+			valid,
+			errReference,
+		},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			resolver := func(string, []string) commandRunner {
-				t.Fatal("invalid workspace input started a resolver")
-				return nil
-			}
-			_, err := resolveDeploymentSecrets(
-				t.Context(), fakeReferences(t, test.document), referenceCommit,
-				deploymentIdentity{service: testSecretService, deployment: testSecretQADeployment},
-				test.environment, resolver, testSecretRoot, nil,
-			)
-			if !errors.Is(err, test.wantError) {
-				t.Fatalf("resolve deployment secrets: %v; want %v", err, test.wantError)
-			}
-		})
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				resolver := func(string, []string) commandRunner {
+					t.Fatal("invalid workspace input started a resolver")
+
+					return nil
+				}
+				_, err := resolveDeploymentSecrets(
+					t.Context(),
+					fakeReferences(t, test.document),
+					referenceCommit,
+					deploymentIdentity{
+						service:    testSecretService,
+						deployment: testSecretQADeployment,
+					},
+					test.environment,
+					resolver,
+					testSecretRoot,
+					nil,
+				)
+				if !errors.Is(err, test.wantError) {
+					t.Fatalf("resolve deployment secrets: %v; want %v", err, test.wantError)
+				}
+			},
+		)
 	}
 }
 
@@ -175,17 +257,28 @@ func TestDeployDoesNotExposeTheResolverResponseWhenReadFails(t *testing.T) {
 	resolver := func(string, []string) commandRunner {
 		return func(_ context.Context, task command) error {
 			_, _ = io.WriteString(task.output, fakeValue)
+
 			return errors.New(fakeToken)
 		}
 	}
 	_, err := resolveDeploymentSecrets(
-		t.Context(), fakeReferences(t, referencesQA), referenceCommit,
+		t.Context(),
+		fakeReferences(t, referencesQA),
+		referenceCommit,
 		deploymentIdentity{service: testSecretService, deployment: testSecretQADeployment},
-		[]string{qaTokenName + testSecretAssignmentSeparator + fakeToken}, resolver, testSecretRoot, nil,
+		[]string{
+			qaTokenName + testSecretAssignmentSeparator + fakeToken,
+		},
+		resolver,
+		testSecretRoot,
+		nil,
 	)
 	if !errors.Is(err, errSecretRead) || strings.Contains(err.Error(), fakeToken) ||
-		strings.Contains(err.Error(), fakeValue) || !strings.Contains(err.Error(), testSecretAWSAccessKeyVariable) {
-		t.Fatal("resolver failure did not identify only the affected variable")
+		strings.Contains(
+			err.Error(),
+			fakeValue,
+		) || !strings.Contains(err.Error(), testSecretAWSAccessKeyVariable) {
+		t.Fatal("resolver failure did not identify only affected variable")
 	}
 }
 
@@ -194,8 +287,9 @@ func fakeReferences(t *testing.T, document string) commandRunner {
 
 	return func(_ context.Context, task command) error {
 		object := referenceCommit + testSecretReferenceObjectSuffix
-		if task.name != testSecretGitPath || !slices.Equal(task.args, []string{testSecretGitShowCommand, object}) {
-			t.Fatalf("did not read the selected references from the verified revision: %v", task.args)
+		if task.name != testSecretGitPath ||
+			!slices.Equal(task.args, []string{testSecretGitShowCommand, object}) {
+			t.Fatalf("did not read selected references from verified revision: %v", task.args)
 		}
 
 		_, err := io.WriteString(task.output, document)
