@@ -23,12 +23,12 @@ const (
 	queueTestRootHCL          = "opentofu/qa/main.tf"
 	queueTestSharedHCL        = "opentofu/modules/shared/main.tf"
 	queueTestExternalHCL      = "external/module/main.tf"
-	queueTestServicesHCL      = "opentofu/qa/ndppd.tf"
+	queueTestServicesHCL      = "opentofu/qa/example-service.tf"
 	queueTestUnrelatedHCL     = "opentofu/modules/unrelated/main.tf"
 	queueTestSharedFile       = "opentofu/modules/shared/config"
 	queueTestLocalFile        = "opentofu/qa/input"
-	queueTestServiceFile      = "opentofu/modules/docker-guest/files/ndppd.service"
-	queueTestTemplateFile     = "opentofu/modules/docker-guest/files/ndppd.conf.tftpl"
+	queueTestServiceFile      = "opentofu/modules/example-guest/files/example.service"
+	queueTestTemplateFile     = "opentofu/modules/example-guest/files/example.conf.tftpl"
 	queueTestExternalFile     = "external/module/config"
 	queueTestPromotionRefSpec = "refs/heads/main:refs/heads/" + queueTestBranch
 	queueTestMainRefSpec      = "refs/heads/main:refs/heads/main"
@@ -123,8 +123,8 @@ func TestGitPromotionClaimsReviewedCommitsInOrder(t *testing.T) {
 	write(
 		queueTestServicesHCL,
 		`locals {
- service = file("${path.module}/../modules/docker-guest/files/ndppd.service")
- config = templatefile("${path.module}/../modules/docker-guest/files/ndppd.conf.tftpl", {})
+ service = file("${path.module}/../modules/example-guest/files/example.service")
+ config = templatefile("${path.module}/../modules/example-guest/files/example.conf.tftpl", {})
 }`,
 	)
 	enrollment := `{"version":1,"apps":[{"name":"first","repository":"org/first","deployments":[{"name":"qa","root":"opentofu/qa","promotion_branch":"terrakube/qa","environment":"qa","enabled":false,"shared_inputs":["external/shared"]}]}]}`
