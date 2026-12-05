@@ -123,7 +123,11 @@ func resolveDeploymentSecrets(
 
 	knownHosts, err := readFile(path + knownHostsExtension)
 	if err != nil || strings.TrimSpace(knownHosts) == "" {
-		return deploymentSecrets{}, fmt.Errorf("%w: commit SSH host keys for %s", errReference, identity.deployment)
+		return deploymentSecrets{}, fmt.Errorf(
+			"%w: commit SSH host keys for %s",
+			errReference,
+			identity.deployment,
+		)
 	}
 
 	resolverEnvironment := append(
@@ -163,7 +167,11 @@ func unmarshalSecretManifest(raw string, identity deploymentIdentity) (secretMan
 
 	strictErrors, decodeErr := strictjson.UnmarshalStrict([]byte(raw), &manifest)
 	if decodeErr != nil || len(strictErrors) > 0 {
-		return manifest, fmt.Errorf("%w: use manifest version %d", errReference, secretsManifestVersion)
+		return manifest, fmt.Errorf(
+			"%w: use manifest version %d",
+			errReference,
+			secretsManifestVersion,
+		)
 	}
 
 	deploymentName := strings.ReplaceAll(
@@ -222,20 +230,41 @@ func validateVaults(vaults []string, applicationVault string, identity deploymen
 	seen := make(map[string]bool, len(vaults))
 	appPrefix := identity.service + deploymentNameSeparator
 	if !strings.HasPrefix(applicationVault, appPrefix) || applicationVault == appPrefix {
-		return fmt.Errorf("%w: declare an environment vault for application %s", errReference, identity.service)
+		err := fmt.Errorf(
+			"%w: declare an environment vault for application %s",
+			errReference,
+			identity.service,
+		)
+		slog.Error("Validate application vault", "err", err)
+
+		return err
 	}
 
 	for _, vault := range vaults {
 		if !enrollmentName.MatchString(vault) || seen[vault] ||
 			(strings.HasPrefix(vault, appPrefix) && vault != applicationVault) {
-			return fmt.Errorf("%w: declare distinct vaults for deployment %s", errReference, identity.deployment)
+			err := fmt.Errorf(
+				"%w: declare distinct vaults for deployment %s",
+				errReference,
+				identity.deployment,
+			)
+			slog.Error("Validate deployment vaults", "err", err)
+
+			return err
 		}
 
 		seen[vault] = true
 	}
 
 	if !seen[applicationVault] {
-		return fmt.Errorf("%w: include application vault in deployment %s", errReference, identity.deployment)
+		err := fmt.Errorf(
+			"%w: include application vault in deployment %s",
+			errReference,
+			identity.deployment,
+		)
+		slog.Error("Validate application vault", "err", err)
+
+		return err
 	}
 
 	return nil

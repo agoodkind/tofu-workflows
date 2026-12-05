@@ -115,7 +115,12 @@ func TestDeployResolvesOnlyItsVerifiedWorkspaceReferences(t *testing.T) {
 		base,
 	)
 	if err != nil || len(reads) != testSecretExpectedFieldCount {
-		t.Fatalf("resolved %d fields, error = %v; want %d fields", len(reads), err, testSecretExpectedFieldCount)
+		t.Fatalf(
+			"resolved %d fields, error = %v; want %d fields",
+			len(reads),
+			err,
+			testSecretExpectedFieldCount,
+		)
 	}
 
 	assertDeploymentEnvironments(t, base, secrets)
@@ -208,7 +213,12 @@ func TestDeployRejectsInvalidWorkspaceSecretsBeforeStartingResolver(t *testing.T
 		},
 		{
 			"other app environment declared as a vault",
-			strings.Replace(referencesQA, `"vaults":["shop-qa",`, `"vaults":["shop-qa","shop-prod",`, 1),
+			strings.Replace(
+				referencesQA,
+				`"vaults":["shop-qa",`,
+				`"vaults":["shop-qa","shop-prod",`,
+				1,
+			),
 			valid,
 			errReference,
 		},
@@ -287,6 +297,7 @@ func fakeReferences(t *testing.T, document string) trackedFileReader {
 		if path == testKnownHostsPath {
 			return testKnownHosts, nil
 		}
+
 		if path != testSecretReferencePath {
 			t.Fatalf("read %s, want verified deployment secret references or SSH host keys", path)
 		}
