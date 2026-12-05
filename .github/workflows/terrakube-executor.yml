@@ -1,0 +1,51 @@
+name: Publish Terrakube executor
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: terrakube-executor
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      EXECUTOR_IMAGE: ghcr.io/agoodkind/tofu-workflows-terrakube-executor
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v4
+      - name: Read current main revision
+        id: main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main"
+          --jq '"sha=" + .object.sha' >> "$GITHUB_OUTPUT"
+      - name: Publish executor image
+        if: steps.main.outputs.sha == github.sha
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.terrakube
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.EXECUTOR_IMAGE }}:latest
+            ${{ env.EXECUTOR_IMAGE }}:${{ github.sha }}
