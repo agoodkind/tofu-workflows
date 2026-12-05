@@ -27,9 +27,10 @@ var (
 )
 
 type enrolledDeployment struct {
-	Name    string `json:"name"`
-	Root    string `json:"root"`
-	Enabled bool   `json:"enabled"`
+	Name            string `json:"name"`
+	Root            string `json:"root"`
+	Enabled         bool   `json:"enabled"`
+	PromotionBranch string `json:"promotion_branch"`
 }
 
 type enrollment struct {
@@ -72,7 +73,8 @@ func requireEnrollment(
 			}
 
 			if identity.service != "" || !target.Enabled || !enrollmentName.MatchString(app.Name) ||
-				target.Name+deploymentWorkspaceSuffix != selected.workspace {
+				target.Name+deploymentWorkspaceSuffix != selected.workspace ||
+				target.PromotionBranch != selected.branch {
 				return deploymentIdentity{}, errEnrollmentTarget
 			}
 

@@ -14,6 +14,7 @@ const (
 			"deployments":[{
 				"name":"catalog-qa",
 				"root":"opentofu/host-a/catalog-qa",
+				"promotion_branch":"terrakube/catalog-qa",
 				"environment":"terrakube-catalog-qa",
 				"enabled":true,
 				"shared_inputs":[]
@@ -23,6 +24,8 @@ const (
 
 	testEnrollmentQAWorkspace   = "catalog-qa-deploy"
 	testEnrollmentProdWorkspace = "catalog-prod-deploy"
+	testEnrollmentQABranch      = "terrakube/catalog-qa"
+	testEnrollmentProdBranch    = "terrakube/catalog-prod"
 	testEnrollmentSelector      = "host-a/catalog-qa"
 	testEnrollmentService       = "catalog"
 	testEnrollmentDeployment    = "catalog-qa"
@@ -35,23 +38,34 @@ func TestEnrollmentSelectsADeploymentFromTheVerifiedCommit(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		workspace string
+		branch    string
 		catalog   string
 		wantError bool
 	}{
 		{
 			name:      "enrolled workspace",
 			workspace: testEnrollmentQAWorkspace,
+			branch:    testEnrollmentQABranch,
 			catalog:   testEnrollmentCatalog,
 		},
 		{
 			name:      "different workspace",
 			workspace: testEnrollmentProdWorkspace,
+			branch:    testEnrollmentQABranch,
+			catalog:   testEnrollmentCatalog,
+			wantError: true,
+		},
+		{
+			name:      "different promotion branch",
+			workspace: testEnrollmentQAWorkspace,
+			branch:    testEnrollmentProdBranch,
 			catalog:   testEnrollmentCatalog,
 			wantError: true,
 		},
 		{
 			name:      "disabled deployment",
 			workspace: testEnrollmentQAWorkspace,
+			branch:    testEnrollmentQABranch,
 			catalog: strings.Replace(
 				testEnrollmentCatalog,
 				testEnrollmentEnabled,
@@ -74,6 +88,7 @@ func TestEnrollmentSelectsADeploymentFromTheVerifiedCommit(t *testing.T) {
 				selected := deployment{
 					selector:  testEnrollmentSelector,
 					workspace: test.workspace,
+					branch:    test.branch,
 				}
 				identity, err := requireEnrollment(readFile, selected)
 				if (err != nil) != test.wantError {

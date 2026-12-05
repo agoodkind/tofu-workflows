@@ -25,8 +25,8 @@ const (
 	testRunPlanOutputPrefix = "-out="
 	testRunPreviewWorkspace = "workspaceName=shop-qa-preview"
 	testRunDeployWorkspace  = "workspaceName=shop-qa-deploy"
-	testRunOffMainBranch    = "branch=feature"
-	testRunMainBranch       = "branch=main"
+	testRunOtherBranch      = "branch=terrakube/shop-prod"
+	testRunPromotionBranch  = "branch=terrakube/shop-qa"
 	testRunSubcommandIndex  = 2
 )
 
@@ -164,15 +164,15 @@ func TestDeployUsesSavedPlanOnlyAfterPlanAndSourceChecks(t *testing.T) {
 }
 
 func TestPreviewWorkspaceCannotSelectDeploymentCredentials(t *testing.T) {
-	environment := []string{testRunPreviewWorkspace, testRunMainBranch}
+	environment := []string{testRunPreviewWorkspace, testRunPromotionBranch}
 	err := Run(t.Context(), []string{testRunSelector}, environment, io.Discard, io.Discard)
 	if !errors.Is(err, errWorkspaceAndBranch) {
 		t.Fatalf("expected mismatched deployment workspace refusal, got %v", err)
 	}
 }
 
-func TestRunRejectsOffMainBranchBeforeCredentials(t *testing.T) {
-	environment := []string{testRunDeployWorkspace, testRunOffMainBranch}
+func TestRunRejectsDifferentPromotionBranchBeforeCredentials(t *testing.T) {
+	environment := []string{testRunDeployWorkspace, testRunOtherBranch}
 	err := Run(t.Context(), []string{testRunSelector}, environment, io.Discard, io.Discard)
 	if !errors.Is(err, errWorkspaceAndBranch) {
 		t.Fatalf("expected deployment branch refusal, got %v", err)

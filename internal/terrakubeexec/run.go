@@ -1,4 +1,4 @@
-// Package terrakubeexec deploys Configs main revisions.
+// Package terrakubeexec deploys promoted Configs revisions.
 package terrakubeexec
 
 import (
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v5/plumbing/object"
+	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 )
 
 const (
@@ -60,6 +61,7 @@ const (
 type deployment struct {
 	selector  string
 	workspace string
+	branch    string
 }
 
 type command struct {
@@ -73,12 +75,12 @@ type commandRunner func(context.Context, command) error
 
 // Run applies a saved plan for a matching deployment target.
 //
-// Run verifies a main checkout and isolates credentials
+// Run verifies a promotion checkout and isolates credentials
 // before running configsctl. A failed or empty plan never starts an apply.
 //
 // Terrakube calls Run from a repository checkout:
 //
-//	terrakube-configs suburban/tack-qa
+//	terrakube-configs shop/qa
 func Run(
 	ctx context.Context,
 	args []string,
@@ -94,9 +96,13 @@ func Run(
 		return environmentValue(environment, name)
 	}
 
-	selected := deployment{selector: args[0], workspace: getenv(workspaceNameEnvironment)}
+	selected := deployment{
+		selector:  args[0],
+		workspace: getenv(workspaceNameEnvironment),
+		branch:    getenv(branchEnvironment),
+	}
 	if !deploymentWorkspace.MatchString(selected.workspace) ||
-		getenv(branchEnvironment) != mainBranch ||
+		selected.branch != promotionBranchPrefix+strings.TrimSuffix(selected.workspace, deploymentWorkspaceSuffix) ||
 		!workspaceSelector.MatchString(selected.selector) {
 		return errWorkspaceAndBranch
 	}
@@ -134,7 +140,7 @@ func deployFromCheckout(
 	ctx context.Context,
 	selected deployment,
 	origin string,
-	gitToken string,
+	token string,
 	workspaceEnvironment []string,
 	stdout io.Writer,
 	stderr io.Writer,
@@ -157,7 +163,12 @@ func deployFromCheckout(
 	}
 
 	environment := isolatedEnvironment(paths)
-	repo, commit, err := openCheckout(root, origin)
+	target := checkoutTarget{
+		origin: origin,
+		branch: selected.branch,
+		auth:   &githttp.BasicAuth{Username: gitTokenUser, Password: token},
+	}
+	repo, commit, err := target.open(ctx, root)
 	if err != nil {
 		return err
 	}
@@ -199,13 +210,13 @@ func deployFromCheckout(
 	}
 	defer stopAgent()
 
-	gitEnvironment := append(slices.Clone(environment), gitCredentials(origin, gitToken)...)
+	gitEnvironment := append(slices.Clone(environment), gitCredentials(origin, token)...)
 	tofuEnvironment, installEnvironment := secrets.commandEnvironments(gitEnvironment, socket)
 
 	logVerifiedSource(commit.Hash.String(), selected.selector)
 
-	verify := func(context.Context) error {
-		return verifyPlannedCheckout(repo, origin, commit.Hash)
+	verify := func(ctx context.Context) error {
+		return target.verifyPlannedCheckout(ctx, repo, commit.Hash)
 	}
 
 	locked, err := providerLockTracked(tree, selected.selector)
@@ -424,7 +435,7 @@ var (
 	errUnsupportedProcess = errors.New("unsupported executor process")
 	errSelectorRequired   = errors.New("provide one enrolled Configs workspace selector")
 	errWorkspaceAndBranch = errors.New(
-		"select an enrolled Terrakube deployment workspace and branch main",
+		"select an enrolled Terrakube deployment workspace and its promotion branch",
 	)
 	errUntrustedSource     = errors.New("select trusted Configs repository as Terrakube source")
 	errMissingVCSReadToken = errors.New("provide a Configs VCS read token")
