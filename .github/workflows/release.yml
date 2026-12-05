@@ -1,0 +1,17 @@
+# GitHub publishes release binaries for workspace selection and deployment input validation.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  release:
+    uses: agoodkind/go-makefile/.github/workflows/_release.yml@main
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    with:
+      binary: tofu-workflows terrakube-targets

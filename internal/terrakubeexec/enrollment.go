@@ -1,7 +1,8 @@
+// Deployment enrollment limits each executor run to an enabled workspace.
+
 package terrakubeexec
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -15,23 +16,20 @@ const (
 	workspaceSelectorExpression   = "^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)+$"
 	deploymentWorkspaceExpression = "^[a-z0-9]+(-[a-z0-9]+)*-deploy$"
 	enrollmentNameExpression      = "^[a-z0-9]+(-[a-z0-9]+)*$"
-	promotionBranchExpression     = "^terrakube/[a-z0-9]+(-[a-z0-9]+)*$"
 )
 
 var (
 	workspaceSelector    = regexp.MustCompile(workspaceSelectorExpression)
 	deploymentWorkspace  = regexp.MustCompile(deploymentWorkspaceExpression)
 	enrollmentName       = regexp.MustCompile(enrollmentNameExpression)
-	promotionBranch      = regexp.MustCompile(promotionBranchExpression)
 	errEnrollmentVersion = errors.New("unsupported Configs enrollment version")
 	errEnrollmentTarget  = errors.New("verified Configs enrollment does not match this deployment")
 )
 
 type enrolledDeployment struct {
-	Name            string `json:"name"`
-	Root            string `json:"root"`
-	PromotionBranch string `json:"promotion_branch"`
-	Enabled         bool   `json:"enabled"`
+	Name    string `json:"name"`
+	Root    string `json:"root"`
+	Enabled bool   `json:"enabled"`
 }
 
 type enrollment struct {
@@ -48,12 +46,10 @@ type deploymentIdentity struct {
 }
 
 func requireEnrollment(
-	ctx context.Context,
-	git commandRunner,
-	commit string,
+	readFile trackedFileReader,
 	selected deployment,
 ) (deploymentIdentity, error) {
-	raw, err := gitOutput(ctx, git, gitShowCommand, commit+gitObjectSeparator+enrollmentFile)
+	raw, err := readFile(enrollmentFile)
 	if err != nil {
 		return deploymentIdentity{}, err
 	}
@@ -76,8 +72,7 @@ func requireEnrollment(
 			}
 
 			if identity.service != "" || !target.Enabled || !enrollmentName.MatchString(app.Name) ||
-				target.Name+deploymentWorkspaceSuffix != selected.workspace ||
-				target.PromotionBranch != selected.branch {
+				target.Name+deploymentWorkspaceSuffix != selected.workspace {
 				return deploymentIdentity{}, errEnrollmentTarget
 			}
 

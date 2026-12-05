@@ -1,3 +1,5 @@
+// Each executor run resolves credentials from its workspace's 1Password vault.
+
 package terrakubeexec
 
 import (
@@ -90,8 +92,7 @@ type runnerFactory func(string, []string) commandRunner
 
 func resolveDeploymentSecrets(
 	ctx context.Context,
-	git commandRunner,
-	commit string,
+	readFile trackedFileReader,
 	identity deploymentIdentity,
 	environment []string,
 	resolver runnerFactory,
@@ -99,7 +100,7 @@ func resolveDeploymentSecrets(
 	isolated []string,
 ) (deploymentSecrets, error) {
 	path := referencesDirectory + identity.service + referencePathSeparator + identity.deployment + jsonFileExtension
-	manifestText, err := gitOutput(ctx, git, gitShowCommand, commit+gitObjectSeparator+path)
+	manifestText, err := readFile(path)
 	if err != nil {
 		slog.ErrorContext(ctx, "Read deployment secret references", slog.Any(logErrorField, err))
 
