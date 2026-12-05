@@ -10,11 +10,10 @@ import (
 )
 
 const (
-	referenceCommit = "1234567890123456789012345678901234567890"
-	qaTokenName     = "OP_SERVICE_ACCOUNT_TOKEN_TACK_QA"
-	fakeToken       = "synthetic-resolver-token"
-	fakeValue       = "synthetic-field-value"
-	referencesQA    = `{
+	qaTokenName  = "OP_SERVICE_ACCOUNT_TOKEN_TACK_QA"
+	fakeToken    = "synthetic-resolver-token"
+	fakeValue    = "synthetic-field-value"
+	referencesQA = `{
 		"version":1,
 		"service":"tack",
 		"deployment":"tack-qa",
@@ -66,9 +65,7 @@ const (
 	testSecretReadTokenSuffix         = "-read-token"
 	testSecretPrivateKeySuffix        = "-private-key"
 	testSecretKnownHostsSuffix        = "-known-hosts"
-	testSecretReferenceObjectSuffix   = ":.github/terrakube/secrets/tack/tack-qa.json"
-	testSecretGitPath                 = "/usr/bin/git"
-	testSecretGitShowCommand          = "show"
+	testSecretReferencePath           = ".github/terrakube/secrets/tack/tack-qa.json"
 	testSecretAssignmentSeparator     = "="
 	testSecretFieldSeparator          = "/"
 	testSecretValueSeparator          = "-"
@@ -113,7 +110,6 @@ func TestDeployResolvesOnlyItsVerifiedWorkspaceReferences(t *testing.T) {
 	secrets, err := resolveDeploymentSecrets(
 		t.Context(),
 		fakeReferences(t, referencesQA),
-		referenceCommit,
 		deploymentIdentity{service: testSecretService, deployment: testSecretQADeployment},
 		workspace,
 		resolver,
@@ -235,7 +231,6 @@ func TestDeployRejectsInvalidWorkspaceSecretsBeforeStartingResolver(t *testing.T
 				_, err := resolveDeploymentSecrets(
 					t.Context(),
 					fakeReferences(t, test.document),
-					referenceCommit,
 					deploymentIdentity{
 						service:    testSecretService,
 						deployment: testSecretQADeployment,
@@ -264,7 +259,6 @@ func TestDeployDoesNotExposeTheResolverResponseWhenReadFails(t *testing.T) {
 	_, err := resolveDeploymentSecrets(
 		t.Context(),
 		fakeReferences(t, referencesQA),
-		referenceCommit,
 		deploymentIdentity{service: testSecretService, deployment: testSecretQADeployment},
 		[]string{
 			qaTokenName + testSecretAssignmentSeparator + fakeToken,
@@ -282,18 +276,14 @@ func TestDeployDoesNotExposeTheResolverResponseWhenReadFails(t *testing.T) {
 	}
 }
 
-func fakeReferences(t *testing.T, document string) commandRunner {
+func fakeReferences(t *testing.T, document string) trackedFileReader {
 	t.Helper()
 
-	return func(_ context.Context, task command) error {
-		object := referenceCommit + testSecretReferenceObjectSuffix
-		if task.name != testSecretGitPath ||
-			!slices.Equal(task.args, []string{testSecretGitShowCommand, object}) {
-			t.Fatalf("did not read selected references from verified revision: %v", task.args)
+	return func(path string) (string, error) {
+		if path != testSecretReferencePath {
+			t.Fatalf("read %s, want verified deployment secret references", path)
 		}
 
-		_, err := io.WriteString(task.output, document)
-
-		return err
+		return document, nil
 	}
 }

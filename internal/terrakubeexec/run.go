@@ -1,4 +1,4 @@
-// Package terrakubeexec deploys promoted Configs revisions.
+// Package terrakubeexec deploys Configs main revisions.
 package terrakubeexec
 
 import (
@@ -13,26 +13,22 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 const (
 	configsOrigin                  = "https://github.com/agoodkind/configs"
 	configsctl                     = "/usr/local/bin/configsctl"
-	gitPath                        = "/usr/bin/git"
 	gitRepositorySuffix            = ".git"
 	workspaceNameEnvironment       = "workspaceName"
 	branchEnvironment              = "branch"
 	sourceEnvironment              = "source"
 	accessTokenEnvironment         = "accessToken"
-	jobIDEnvironment               = "jobId"
-	workspaceIDEnvironment         = "workspaceId"
 	environmentAssignmentSeparator = "="
 	jobDirectoryBase               = "/tmp"
 	jobDirectoryPrefix             = "terrakube-configs-"
 	providerLockPathSuffix         = "/.terraform.lock.hcl"
-	gitListFilesCommand            = "ls-files"
-	gitArgumentsEnd                = "--"
-	gitErrorOperationPrefix        = "git "
 	providersCommand               = "providers"
 	providerInstallCommand         = "install"
 	tofuCommand                    = "tofu"
@@ -56,7 +52,6 @@ const (
 	logOperationField              = "operation"
 	lockTimeout                    = "-lock-timeout=5m"
 	changesPending                 = 2
-	planFailed                     = 1
 	selectorArgumentCount          = 1
 	expectedPlanLogCount           = 1
 	commandCancelGrace             = 15 * time.Second
@@ -65,7 +60,6 @@ const (
 type deployment struct {
 	selector  string
 	workspace string
-	branch    string
 }
 
 type command struct {
@@ -79,7 +73,7 @@ type commandRunner func(context.Context, command) error
 
 // Run applies a saved plan for a matching deployment target.
 //
-// Run verifies promoted revisions and isolates credentials
+// Run verifies a main checkout and isolates credentials
 // before running configsctl. A failed or empty plan never starts an apply.
 //
 // Terrakube calls Run from a repository checkout:
@@ -101,12 +95,8 @@ func Run(
 	}
 
 	selected := deployment{selector: args[0], workspace: getenv(workspaceNameEnvironment)}
-	if !deploymentWorkspace.MatchString(selected.workspace) {
-		return errWorkspaceAndBranch
-	}
-
-	selected.branch = getenv(branchEnvironment)
-	if !promotionBranch.MatchString(selected.branch) ||
+	if !deploymentWorkspace.MatchString(selected.workspace) ||
+		getenv(branchEnvironment) != mainBranch ||
 		!workspaceSelector.MatchString(selected.selector) {
 		return errWorkspaceAndBranch
 	}
@@ -121,22 +111,11 @@ func Run(
 		return errMissingVCSReadToken
 	}
 
-	receipt := deploymentReceipt{
-		Version:     receiptVersion,
-		JobID:       getenv(jobIDEnvironment),
-		WorkspaceID: getenv(workspaceIDEnvironment),
-		Outcome:     planFailedOutcome,
-	}
-	if !jobIDPattern.MatchString(receipt.JobID) ||
-		!workspaceIDPattern.MatchString(receipt.WorkspaceID) {
-		return errMissingJobIdentity
-	}
-
 	if err := protectResolverProcess(); err != nil {
 		return err
 	}
 
-	return deployFromCheckout(ctx, selected, origin, gitToken, environment, stdout, stderr, receipt)
+	return deployFromCheckout(ctx, selected, origin, gitToken, environment, stdout, stderr)
 }
 
 func environmentValue(environment []string, name string) string {
@@ -159,7 +138,6 @@ func deployFromCheckout(
 	workspaceEnvironment []string,
 	stdout io.Writer,
 	stderr io.Writer,
-	receipt deploymentReceipt,
 ) error {
 	root, err := os.Getwd()
 	if err != nil {
@@ -179,22 +157,25 @@ func deployFromCheckout(
 	}
 
 	environment := isolatedEnvironment(paths)
-	gitEnvironment := append(slices.Clone(environment), gitCredentials(origin, gitToken)...)
-	git := runner(root, gitEnvironment, stderr)
-	commit, err := prepareCheckout(ctx, git, origin, selected.branch, root)
+	repo, commit, err := openCheckout(root, origin)
 	if err != nil {
 		return err
 	}
 
-	identity, err := requireEnrollment(ctx, git, commit, selected)
+	tree, err := commit.Tree()
+	if err != nil {
+		return executionError("read verified Configs tree", err)
+	}
+
+	readFile := func(path string) (string, error) { return readTrackedFile(tree, path) }
+	identity, err := requireEnrollment(readFile, selected)
 	if err != nil {
 		return err
 	}
 
 	secrets, err := resolveDeploymentSecrets(
 		ctx,
-		git,
-		commit,
+		readFile,
 		identity,
 		workspaceEnvironment,
 		func(dir string, values []string) commandRunner { return runner(dir, values, nil) },
@@ -218,22 +199,16 @@ func deployFromCheckout(
 	}
 	defer stopAgent()
 
+	gitEnvironment := append(slices.Clone(environment), gitCredentials(origin, gitToken)...)
 	tofuEnvironment, installEnvironment := secrets.commandEnvironments(gitEnvironment, socket)
 
-	receipt.CommitID = commit
-	slog.Info(
-		"Verified Terrakube deployment source",
-		logCommitField,
-		commit,
-		logWorkspaceField,
-		selected.selector,
-	)
+	logVerifiedSource(commit.Hash.String(), selected.selector)
 
-	verify := func(ctx context.Context) error {
-		return verifyPlannedCheckout(ctx, git, origin, selected.branch, commit)
+	verify := func(context.Context) error {
+		return verifyPlannedCheckout(repo, origin, commit.Hash)
 	}
 
-	locked, err := providerLockTracked(ctx, git, selected.selector)
+	locked, err := providerLockTracked(tree, selected.selector)
 	if err != nil {
 		return err
 	}
@@ -247,47 +222,38 @@ func deployFromCheckout(
 		verify:       verify,
 		output:       stdout,
 		publishPlan:  func() error { return publishPlanLog(paths.tmp, stdout) },
-		failPlan:     func() error { return receipt.write(stdout) },
 	}
 
 	return job.execute(ctx)
 }
 
-func providerLockTracked(ctx context.Context, git commandRunner, selector string) (bool, error) {
-	lockFile, err := gitOutput(
-		ctx,
-		git,
-		gitListFilesCommand,
-		gitArgumentsEnd,
-		workspaceRootPrefix+selector+providerLockPathSuffix,
+func logVerifiedSource(commit, selector string) {
+	slog.Info(
+		"Verified Terrakube deployment source",
+		logCommitField,
+		commit,
+		logWorkspaceField,
+		selector,
 	)
+}
 
-	return lockFile != "", err
+func providerLockTracked(tree *object.Tree, selector string) (bool, error) {
+	_, err := tree.File(workspaceRootPrefix + selector + providerLockPathSuffix)
+	if errors.Is(err, object.ErrFileNotFound) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, executionError("check tracked Configs provider lock file", err)
+	}
+
+	return true, nil
 }
 
 func removeJobDirectory(directory string) {
 	if err := os.RemoveAll(directory); err != nil {
 		slog.Error("Remove protected job directory", slog.Any(logErrorField, err))
 	}
-}
-
-func prepareCheckout(
-	ctx context.Context,
-	git commandRunner,
-	origin string,
-	branch string,
-	root string,
-) (string, error) {
-	commit, err := verifyCheckout(ctx, git, origin, branch)
-	if err != nil {
-		return "", err
-	}
-
-	if err := excludeExecutorFiles(root); err != nil {
-		return "", err
-	}
-
-	return commit, requireCleanCheckout(ctx, git)
 }
 
 type processStatusError int
@@ -304,8 +270,6 @@ func runner(directory string, environment []string, stderr io.Writer) commandRun
 			process = exec.CommandContext(ctx, configsctl)
 		case opCLI:
 			process = exec.CommandContext(ctx, opCLI)
-		case gitPath:
-			process = exec.CommandContext(ctx, gitPath)
 		case sshAgentPath:
 			process = exec.CommandContext(ctx, sshAgentPath)
 		case sshAddPath:
@@ -321,23 +285,14 @@ func runner(directory string, environment []string, stderr io.Writer) commandRun
 
 		process.Stdin = task.input
 		process.Stdout = task.output
-		var guardedOutput, guardedError subprocessOutput
-		if task.name == configsctl && task.output != nil {
-			guardedOutput.destination = task.output
-			process.Stdout = &guardedOutput
-		}
-
-		if stderr != nil {
-			guardedError.destination = stderr
-			process.Stderr = &guardedError
-		}
+		process.Stderr = stderr
 
 		process.Cancel = func() error { return process.Process.Signal(os.Interrupt) }
 		process.WaitDelay = commandCancelGrace
 
 		slog.Debug("Run deployment command", logCommandField, filepath.Base(task.name))
 
-		err := errors.Join(process.Run(), guardedOutput.finish(), guardedError.finish())
+		err := process.Run()
 		if err != nil {
 			if exited, ok := errors.AsType[*exec.ExitError](err); ok {
 				return processStatusError(exited.ExitCode())
@@ -359,7 +314,6 @@ type operation struct {
 	verify       func(context.Context) error
 	output       io.Writer
 	publishPlan  func() error
-	failPlan     func() error
 }
 
 func (o operation) execute(ctx context.Context) error {
@@ -395,12 +349,7 @@ func (o operation) execute(ctx context.Context) error {
 	)
 	changed := errors.Is(err, processStatusError(changesPending))
 	if err != nil && !changed {
-		result := errors.Join(executionError("plan Configs workspace", err), o.publishPlan())
-		if ctx.Err() == nil && errors.Is(err, processStatusError(planFailed)) {
-			result = errors.Join(result, o.failPlan())
-		}
-
-		return result
+		return executionError("plan Configs workspace", errors.Join(err, o.publishPlan()))
 	}
 
 	if logErr := o.publishPlan(); logErr != nil {
@@ -462,34 +411,20 @@ func publishPlanLog(tmp string, output io.Writer) error {
 		return executionError("open redacted Configs plan log", err)
 	}
 
-	guarded := &subprocessOutput{destination: output}
-	_, err = io.Copy(guarded, file)
-	if err := errors.Join(err, file.Close(), guarded.finish()); err != nil {
+	_, err = io.Copy(output, file)
+	if err := errors.Join(err, file.Close()); err != nil {
 		return executionError("publish redacted Configs plan log", err)
 	}
 
 	return nil
 }
 
-func gitOutput(ctx context.Context, git commandRunner, arguments ...string) (string, error) {
-	var output strings.Builder
-	if err := git(
-		ctx,
-		command{name: gitPath, args: arguments, output: &output},
-	); err != nil {
-		return "", executionError(gitErrorOperationPrefix+arguments[0], err)
-	}
-
-	return strings.TrimSpace(output.String()), nil
-}
-
 var (
-	errMissingJobIdentity = errors.New("exact Terrakube job and workspace identity is required")
 	errMissingPlanLog     = errors.New("expected one redacted Configs plan log")
 	errUnsupportedProcess = errors.New("unsupported executor process")
 	errSelectorRequired   = errors.New("provide one enrolled Configs workspace selector")
 	errWorkspaceAndBranch = errors.New(
-		"configured workspace and promotion branch do not match Terrakube deployment template",
+		"select an enrolled Terrakube deployment workspace and branch main",
 	)
 	errUntrustedSource     = errors.New("select trusted Configs repository as Terrakube source")
 	errMissingVCSReadToken = errors.New("provide a Configs VCS read token")
