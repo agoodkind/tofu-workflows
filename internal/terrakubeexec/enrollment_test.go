@@ -9,23 +9,23 @@ const (
 	testEnrollmentCatalog = `{
 		"version":1,
 		"apps":[{
-			"name":"search",
-			"repository":"agoodkind/search",
+			"name":"catalog",
+			"repository":"example-fixture-owner/catalog",
 			"deployments":[{
-				"name":"search-qa",
-				"root":"opentofu/suburban/search-qa",
-				"environment":"terrakube-search-qa",
+				"name":"catalog-qa",
+				"root":"opentofu/host-a/catalog-qa",
+				"environment":"terrakube-catalog-qa",
 				"enabled":true,
 				"shared_inputs":[]
 			}]
 		}]
 	}`
 
-	testEnrollmentQAWorkspace   = "search-qa-deploy"
-	testEnrollmentProdWorkspace = "search-prod-deploy"
-	testEnrollmentSelector      = "suburban/search-qa"
-	testEnrollmentService       = "search"
-	testEnrollmentDeployment    = "search-qa"
+	testEnrollmentQAWorkspace   = "catalog-qa-deploy"
+	testEnrollmentProdWorkspace = "catalog-prod-deploy"
+	testEnrollmentSelector      = "host-a/catalog-qa"
+	testEnrollmentService       = "catalog"
+	testEnrollmentDeployment    = "catalog-qa"
 	testEnrollmentEnabled       = `"enabled":true`
 	testEnrollmentDisabled      = `"enabled":false`
 	testEnrollmentFilename      = ".github/terrakube/enrollments.json"

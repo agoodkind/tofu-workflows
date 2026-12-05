@@ -10,27 +10,27 @@ import (
 )
 
 const (
-	qaTokenName  = "OP_SERVICE_ACCOUNT_TOKEN_TACK_QA"
+	qaTokenName  = "OP_SERVICE_ACCOUNT_TOKEN_SHOP_QA"
 	fakeToken    = "synthetic-resolver-token"
 	fakeValue    = "synthetic-field-value"
 	referencesQA = `{
 		"version":1,
-		"service":"tack",
-		"deployment":"tack-qa",
-		"vault":"tack-qa",
-		"service_account_env":"OP_SERVICE_ACCOUNT_TOKEN_TACK_QA",
+		"service":"shop",
+		"deployment":"shop-qa",
+		"vault":"shop-qa",
+		"service_account_env":"OP_SERVICE_ACCOUNT_TOKEN_SHOP_QA",
 		"references":{
-			"AWS_ACCESS_KEY_ID":"op://tack-qa/state/access-key-id",
-			"AWS_SECRET_ACCESS_KEY":"op://tack-qa/state/secret-access-key",
-			"CONFIGS_DEPLOY_PROVIDER_TOKEN":"op://tack-qa/providers/read-token",
-			"CONFIGS_DEPLOY_SSH_PRIVATE_KEY":"op://tack-qa/deployment-ssh/private-key",
-			"CONFIGS_DEPLOY_SSH_KNOWN_HOSTS":"op://tack-qa/deployment-ssh/known-hosts",
-			"TF_VAR_vault_tack_qa_app_password":"op://tack-qa/opentofu/app-password",
-			"TF_VAR_vault_tofu_state_passphrase":"op://tack-qa/state/encryption-passphrase"
+			"AWS_ACCESS_KEY_ID":"op://shop-qa/state/access-key-id",
+			"AWS_SECRET_ACCESS_KEY":"op://shop-qa/state/secret-access-key",
+			"CONFIGS_DEPLOY_PROVIDER_TOKEN":"op://shop-qa/providers/read-token",
+			"CONFIGS_DEPLOY_SSH_PRIVATE_KEY":"op://shop-qa/deployment-ssh/private-key",
+			"CONFIGS_DEPLOY_SSH_KNOWN_HOSTS":"op://shop-qa/deployment-ssh/known-hosts",
+			"TF_VAR_vault_shop_qa_app_password":"op://shop-qa/opentofu/app-password",
+			"TF_VAR_vault_tofu_state_passphrase":"op://shop-qa/state/encryption-passphrase"
 		}
 	}`
 
-	testSecretProdTokenName           = "OP_SERVICE_ACCOUNT_TOKEN_TACK_PROD"
+	testSecretProdTokenName           = "OP_SERVICE_ACCOUNT_TOKEN_SHOP_PROD"
 	testSecretUnrelatedConnectToken   = "OP_CONNECT_TOKEN=synthetic-unrelated-token"
 	testSecretUnrelatedTofuValue      = "TF_VAR_unrelated=synthetic-unrelated-value"
 	testSecretHomeAssignment          = "HOME=/private/home"
@@ -42,21 +42,21 @@ const (
 	testSecretReadFlag                = "--no-newline"
 	testSecretReadArgumentCount       = 3
 	testSecretExpectedFieldCount      = 7
-	testSecretQAPrefix                = "op://tack-qa/"
-	testSecretProdPrefix              = "op://tack-prod/"
+	testSecretQAPrefix                = "op://shop-qa/"
+	testSecretProdPrefix              = "op://shop-prod/"
 	testSecretRoot                    = "/private"
-	testSecretService                 = "tack"
-	testSecretQADeployment            = "tack-qa"
-	testSecretProdDeployment          = "tack-prod"
+	testSecretService                 = "shop"
+	testSecretQADeployment            = "shop-qa"
+	testSecretProdDeployment          = "shop-prod"
 	testSecretAgentSocket             = "/private/agent.sock"
 	testSecretSocketAssignment        = "SSH_AUTH_SOCK=/private/agent.sock"
 	testSecretAutomationAssignment    = "TF_IN_AUTOMATION=1"
 	testSecretAWSAccessKeyVariable    = "AWS_ACCESS_KEY_ID"
 	testSecretAWSSecretKeyVariable    = "AWS_SECRET_ACCESS_KEY"
-	testSecretAppPasswordVariable     = "TF_VAR_vault_tack_qa_app_password"
+	testSecretAppPasswordVariable     = "TF_VAR_vault_shop_qa_app_password"
 	testSecretStatePassphraseVariable = "TF_VAR_vault_tofu_state_passphrase"
 	testSecretEnvironmentVariable     = "CONFIGSCTL_TOFU_SECRET_ENVIRONMENT"
-	testSecretEnvironmentInputs       = "=AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,TF_VAR_vault_tack_qa_app_password,TF_VAR_vault_tofu_state_passphrase"
+	testSecretEnvironmentInputs       = "=AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,TF_VAR_vault_shop_qa_app_password,TF_VAR_vault_tofu_state_passphrase"
 	testSecretGitHubTokenPrefix       = "GH_TOKEN="
 	testSecretAccessKeySuffix         = "-access-key-id"
 	testSecretSecretKeySuffix         = "-secret-access-key"
@@ -65,7 +65,7 @@ const (
 	testSecretReadTokenSuffix         = "-read-token"
 	testSecretPrivateKeySuffix        = "-private-key"
 	testSecretKnownHostsSuffix        = "-known-hosts"
-	testSecretReferencePath           = ".github/terrakube/secrets/tack/tack-qa.json"
+	testSecretReferencePath           = ".github/terrakube/secrets/shop/shop-qa.json"
 	testSecretAssignmentSeparator     = "="
 	testSecretFieldSeparator          = "/"
 	testSecretValueSeparator          = "-"

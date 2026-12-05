@@ -11,23 +11,23 @@ import (
 const catalogFixture = `{
 	"version": 1,
 	"apps": [
-		{"name":"tack","repository":"agoodkind/tack","release":{"adapter":"tack"},"deployments":[
-			{"name":"qa","root":"opentofu/suburban/qa","environment":"terrakube-qa","enabled":true},
-			{"name":"prod","root":"opentofu/vault/prod","environment":"terrakube-prod","enabled":false,
+		{"name":"shop","repository":"example-fixture-owner/shop","release":{"adapter":"shop"},"deployments":[
+			{"name":"qa","root":"opentofu/shop/qa","environment":"terrakube-qa","enabled":true},
+			{"name":"prod","root":"opentofu/shop/prod","environment":"terrakube-prod","enabled":false,
 			 "promotion_branch":"terrakube/prod","shared_inputs":[]}
 		]},
-		{"name":"example","repository":"agoodkind/example","deployments":[
-			{"name":"demo","root":"opentofu/suburban/demo","environment":"terrakube-demo","enabled":true}
+		{"name":"example","repository":"example-fixture-owner/example","deployments":[
+			{"name":"demo","root":"opentofu/example/demo","environment":"terrakube-demo","enabled":true}
 		]},
-		{"name":"paused","repository":"agoodkind/paused","deployments":[
-			{"name":"paused","root":"opentofu/suburban/paused","environment":"terrakube-paused","enabled":false}
+		{"name":"paused","repository":"example-fixture-owner/paused","deployments":[
+			{"name":"paused","root":"opentofu/paused/test","environment":"terrakube-paused","enabled":false}
 		]}
 	]
 }`
 
 const (
-	qaOutput   = `{"name":"qa","root":"opentofu/suburban/qa","environment":"terrakube-qa","workspace":"qa-deploy"}`
-	demoOutput = `{"name":"demo","root":"opentofu/suburban/demo","environment":"terrakube-demo","workspace":"demo-deploy"}`
+	qaOutput   = `{"name":"qa","root":"opentofu/shop/qa","environment":"terrakube-qa","workspace":"qa-deploy"}`
+	demoOutput = `{"name":"demo","root":"opentofu/example/demo","environment":"terrakube-demo","workspace":"demo-deploy"}`
 )
 
 func TestCommandSelectsTargets(t *testing.T) {
@@ -48,17 +48,17 @@ func TestCommandSelectsTargets(t *testing.T) {
 
 		{
 			name:           "repository",
-			args:           []string{"--repository", "AGOODKIND/TACK"},
+			args:           []string{"--repository", "EXAMPLE-FIXTURE-OWNER/SHOP"},
 			standardOutput: "[" + qaOutput + "]\n",
 		},
 		{
 			name:           "disabled app",
-			args:           []string{"--repository", "agoodkind/paused"},
+			args:           []string{"--repository", "example-fixture-owner/paused"},
 			standardOutput: "[]\n",
 		},
 		{
 			name:          "GitHub output",
-			args:          []string{"--repository", "agoodkind/tack", "--github-output"},
+			args:          []string{"--repository", "example-fixture-owner/shop", "--github-output"},
 			actionsOutput: "[" + qaOutput + "]",
 		},
 	}
@@ -74,7 +74,7 @@ func TestCommandSelectsTargets(t *testing.T) {
 				command := newCommand(
 					func(filename string) ([]byte, error) {
 						if filename != filepath.Join(
-							"configs",
+							"fixture-checkout",
 							".github",
 							"terrakube",
 							"enrollments.json",
@@ -95,7 +95,7 @@ func TestCommandSelectsTargets(t *testing.T) {
 					},
 				)
 				command.SetOut(&stdout)
-				command.SetArgs(append([]string{"configs"}, test.args...))
+				command.SetArgs(append([]string{"fixture-checkout"}, test.args...))
 
 				if err := command.Execute(); err != nil {
 					t.Fatal(err)
@@ -148,15 +148,15 @@ func TestCommandRejectsInvalidCatalogOrRepository(t *testing.T) {
 		{
 			name: "duplicate name outside filter",
 			data: strings.Replace(catalogFixture, `"name":"demo"`, `"name":"qa"`, 1),
-			args: []string{"--repository", "agoodkind/tack"},
+			args: []string{"--repository", "example-fixture-owner/shop"},
 			want: "duplicate deployment name",
 		},
 		{
 			name: "overlapping root",
 			data: strings.Replace(
 				catalogFixture,
-				"opentofu/suburban/demo",
-				"opentofu/suburban/qa/demo",
+				"opentofu/example/demo",
+				"opentofu/shop/qa/demo",
 				1,
 			),
 			want: "overlap",
@@ -168,19 +168,19 @@ func TestCommandRejectsInvalidCatalogOrRepository(t *testing.T) {
 		},
 		{
 			name: "duplicate repository",
-			data: strings.Replace(catalogFixture, "agoodkind/example", "Agoodkind/Tack", 1),
+			data: strings.Replace(catalogFixture, "example-fixture-owner/example", "Example-Fixture-Owner/Shop", 1),
 			want: "duplicate app repository",
 		},
 		{
 			name: "unknown repository",
 			data: catalogFixture,
-			args: []string{"--repository", "agoodkind/missing"},
+			args: []string{"--repository", "example-fixture-owner/missing"},
 			want: "does not have an app",
 		},
 		{
 			name: "invalid repository",
 			data: catalogFixture,
-			args: []string{"--repository", "agoodkind/.."},
+			args: []string{"--repository", "example-fixture-owner/.."},
 			want: "GitHub owner/repo",
 		},
 	}
@@ -201,7 +201,7 @@ func TestCommandRejectsInvalidCatalogOrRepository(t *testing.T) {
 					},
 				)
 				command.SetOut(&stdout)
-				command.SetArgs(append([]string{"configs", "--github-output"}, test.args...))
+				command.SetArgs(append([]string{"fixture-checkout", "--github-output"}, test.args...))
 
 				err := command.Execute()
 				if err == nil || !strings.Contains(err.Error(), test.want) {
@@ -223,7 +223,7 @@ func TestCommandReportsGitHubOutputWriteError(t *testing.T) {
 		func(string) ([]byte, error) { return []byte(catalogFixture), nil },
 		setGitHubOutput,
 	)
-	command.SetArgs([]string{"configs", "--github-output"})
+	command.SetArgs([]string{"fixture-checkout", "--github-output"})
 
 	err := command.Execute()
 	if err == nil || !strings.Contains(err.Error(), "write GITHUB_OUTPUT") {
