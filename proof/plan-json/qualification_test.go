@@ -56,7 +56,7 @@ func plan(t *testing.T, directory string, environment []string, name string) *tf
 		t.Fatalf("The library rejected the plan format: %v", err)
 	}
 
-	if result.TerraformVersion != "1.13.2" {
+	if result.TerraformVersion != "1.13.11" {
 		t.Fatalf("Unexpected OpenTofu version: %s", result.TerraformVersion)
 	}
 

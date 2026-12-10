@@ -25,7 +25,7 @@ const (
 	containerWorkspace = "/github/workspace"
 	containerRunner    = "/github/runner_temp"
 	cleanupTimeout     = 3 * time.Minute
-	cloudflaredVersion = "cloudflared version 2026.9.1 "
+	cloudflaredVersion = "cloudflared version 2026.12.0 "
 	injectedName       = "injected"
 	unsafeConfigName   = "deployment sets/$(mkdir injected); `mkdir injected` & mkdir injected | 'single' \"double\".json"
 )

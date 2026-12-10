@@ -22,7 +22,7 @@ jobs:
           cache: false
       - uses: opentofu/setup-opentofu@d1e6b1026dfcba594ff9f4ac8dd175208a16afd8
         with:
-          tofu_version: 1.13.2
+          tofu_version: 1.13.11
           tofu_wrapper: false
       - name: Qualify real plans and read current run metadata
         run: go test -v ./proof/plan-json -count=1 -timeout=6m

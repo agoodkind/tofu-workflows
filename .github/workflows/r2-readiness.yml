@@ -23,7 +23,7 @@ jobs:
           cache: false
       - uses: opentofu/setup-opentofu@d1e6b1026dfcba594ff9f4ac8dd175208a16afd8
         with:
-          tofu_version: 1.13.2
+          tofu_version: 1.13.11
           tofu_wrapper: false
       - name: Verify encrypted R2 state and conditional locks
         run: go test -v ./proof/r2 -count=1 -timeout=8m
