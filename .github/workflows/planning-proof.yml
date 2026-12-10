@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      OPENTOFU_VERSION: 1.13.2
+      OPENTOFU_VERSION: 1.13.11
       GITHUB_DOT_COM_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

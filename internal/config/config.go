@@ -15,7 +15,7 @@ import (
 )
 
 // TofuVersion pins the supported OpenTofu runtime.
-const TofuVersion = "1.13.2"
+const TofuVersion = "1.13.11"
 
 // Configuration selects an exact OpenTofu configuration and provider lock.
 type Configuration struct {

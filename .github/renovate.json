@@ -1,0 +1,137 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "enabledManagers": [
+    "dockerfile",
+    "custom.regex"
+  ],
+  "dependencyDashboard": {
+    "enabled": false
+  },
+  "automerge": true,
+  "automergeType": "pr",
+  "automergeStrategy": "squash",
+  "platformAutomerge": true,
+  "ignoreUnstable": true,
+  "packageRules": [
+    {
+      "groupName": "opentofu",
+      "matchPackageNames": [
+        "ghcr.io/opentofu/opentofu",
+        "opentofu/opentofu"
+      ]
+    },
+    {
+      "groupName": "cloudflared",
+      "matchPackageNames": [
+        "cloudflare/cloudflared"
+      ]
+    },
+    {
+      "groupName": "gh",
+      "matchPackageNames": [
+        "cli/cli"
+      ]
+    },
+    {
+      "groupName": "container-images",
+      "matchDatasources": [
+        "docker"
+      ],
+      "excludePackageNames": [
+        "ghcr.io/opentofu/opentofu"
+      ]
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^Dockerfile$/"
+      ],
+      "matchStrings": [
+        "(?m)^ADD --checksum=sha256:(?<currentDigest>[a-f0-9]{64}) --chmod=0755 https://github\\.com/cloudflare/cloudflared/releases/download/(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)/cloudflared-linux-amd64\\b"
+      ],
+      "depNameTemplate": "cloudflare/cloudflared",
+      "datasourceTemplate": "github-release-attachments"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^proof/cloudflare/connectivity_test\\.go$/"
+      ],
+      "matchStrings": [
+        "(?m)cloudflaredURL\\s*=\\s*\"https://github\\.com/cloudflare/cloudflared/releases/download/(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)/cloudflared-linux-amd64\"\\n\\s*cloudflaredDigest\\s*=\\s*\"(?<currentDigest>[a-f0-9]{64})\""
+      ],
+      "depNameTemplate": "cloudflare/cloudflared",
+      "datasourceTemplate": "github-release-attachments"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^cmd/tofu-workflows/packaging_test\\.go$/"
+      ],
+      "matchStrings": [
+        "(?m)cloudflaredVersion\\s*=\\s*\"cloudflared version (?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+) \""
+      ],
+      "depNameTemplate": "cloudflare/cloudflared",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^Dockerfile\\.terrakube$/"
+      ],
+      "matchStrings": [
+        "(?m)^ADD --checksum=sha256:(?<currentDigest>[a-f0-9]{64}) https://github\\.com/cli/cli/releases/download/(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)/gh_[0-9]+\\.[0-9]+\\.[0-9]+_linux_amd64\\.tar\\.gz"
+      ],
+      "autoReplaceStringTemplate": "ADD --checksum=sha256:{{{newDigest}}} https://github.com/cli/cli/releases/download/{{{newValue}}}/gh_{{{replace \"^v\" \"\" newValue}}}_linux_amd64.tar.gz",
+      "depNameTemplate": "cli/cli",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^Dockerfile\\.terrakube$/"
+      ],
+      "matchStrings": [
+        "(?m)^ADD --checksum=sha256:(?<currentDigest>[a-f0-9]{64}) https://github\\.com/cli/cli/releases/download/(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)/gh_[0-9]+\\.[0-9]+\\.[0-9]+_linux_arm64\\.tar\\.gz"
+      ],
+      "autoReplaceStringTemplate": "ADD --checksum=sha256:{{{newDigest}}} https://github.com/cli/cli/releases/download/{{{newValue}}}/gh_{{{replace \"^v\" \"\" newValue}}}_linux_arm64.tar.gz",
+      "depNameTemplate": "cli/cli",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^internal/config/config\\.go$/",
+        "/^proof/plan-json/qualification_test\\.go$/",
+        "/^proof/.*/main\\.tf$/",
+        "/^\\.github/workflows/.*\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "(?m)const TofuVersion = \"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\"",
+        "(?m)result\\.TerraformVersion != \"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\"",
+        "(?m)required_version = \"= (?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\"",
+        "(?m)(?:OPENTOFU_VERSION|tofu_version): (?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "depNameTemplate": "opentofu/opentofu",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/dependency-releases\\.yml$/"
+      ],
+      "matchStrings": [
+        "(?m)RENOVATE_IMAGE:\\s*(?<depName>ghcr\\.io/renovatebot/renovate):(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "platformCommit": "enabled",
+  "prHourlyLimit": 2,
+  "prConcurrentLimit": 5
+}

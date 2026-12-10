@@ -19,8 +19,8 @@ import (
 
 const (
 	sshHostname       = "deployment-qa-ssh-proof.goodkind.io"
-	cloudflaredURL    = "https://github.com/cloudflare/cloudflared/releases/download/2026.9.1/cloudflared-linux-amd64"
-	cloudflaredDigest = "03f1f25d1cc93b9ad6c60569d44060bc4f17ed97075760ed8cfca4b12dcd68cc"
+	cloudflaredURL    = "https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-amd64"
+	cloudflaredDigest = "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef"
 	trustedHostKey    = "3d06:bad:b01:210::217 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAKGIDBA5fCzrMH4dws9thYA+dX1n0Z1P1yfZJ0P2mX0\n"
 )
 

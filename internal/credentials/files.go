@@ -32,29 +32,52 @@ type fileStorage struct {
 	owned   []ownedPath
 }
 
+func verifyRunnerAncestors(directory string) error {
+	relative := strings.TrimPrefix(directory, string(filepath.Separator))
+	if relative == "" {
+		return nil
+	}
+
+	fsRoot, err := os.OpenRoot(string(filepath.Separator))
+	if err != nil {
+		slog.Error("Filesystem root open failed", "err", err)
+
+		return fmt.Errorf("open filesystem root: %w", err)
+	}
+	defer fsRoot.Close()
+
+	parts := strings.Split(relative, string(filepath.Separator))
+	for index := range parts {
+		ancestor := filepath.Join(parts[:index+1]...)
+		info, statErr := fsRoot.Lstat(ancestor)
+		if statErr != nil {
+			slog.Error("Runner directory inspection failed", "err", statErr)
+
+			return fmt.Errorf("inspect RUNNER_TEMP ancestor: %w", statErr)
+		}
+
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("RUNNER_TEMP ancestors must be directories without symbolic links")
+		}
+	}
+
+	return nil
+}
+
 func openRunner() (*os.Root, error) {
 	directory := os.Getenv("RUNNER_TEMP")
 	if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory {
 		return nil, errors.New("RUNNER_TEMP must be a clean absolute directory path")
 	}
 
-	for path := directory; path != string(filepath.Separator); path = filepath.Dir(path) {
-		info, err := os.Lstat(path)
-		if err != nil {
-			slog.Error("Runner directory inspection failed", "err", err)
-
-			return nil, fmt.Errorf("inspect RUNNER_TEMP ancestor: %w", err)
-		}
-
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return nil, errors.New(
-				"RUNNER_TEMP ancestors must be directories without symbolic links",
-			)
-		}
+	if err := verifyRunnerAncestors(directory); err != nil {
+		return nil, err
 	}
 
 	root, err := os.OpenRoot(directory)
 	if err != nil {
+		slog.Error("Runner directory open failed", "err", err)
+
 		return nil, fmt.Errorf("open RUNNER_TEMP: %w", err)
 	}
 
