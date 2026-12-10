@@ -15,14 +15,14 @@ jobs:
       OPENTOFU_VERSION: 1.13.11
       GITHUB_DOT_COM_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: false
       - name: Generate the saved plan
         id: plan
-        uses: dflook/tofu-plan@0f690c855ee068cc5d4e0b9f3373b9b7990e73e0
+        uses: dflook/tofu-plan@v3
         with:
           path: proof/config
           add_github_comment: false
@@ -35,13 +35,13 @@ jobs:
           PLAN_TEXT: ${{ github.workspace }}/${{ steps.plan.outputs.text_plan_path }}
       - name: Generate another plan against the original state
         id: earlier
-        uses: dflook/tofu-plan@0f690c855ee068cc5d4e0b9f3373b9b7990e73e0
+        uses: dflook/tofu-plan@v3
         with:
           path: proof/config
           add_github_comment: false
       - name: Apply the first saved plan
         id: apply
-        uses: dflook/tofu-apply@cf65a333228c1a4faa7f95bdd4328bf17513e638
+        uses: dflook/tofu-apply@v3
         with:
           path: proof/config
           plan_path: ${{ steps.plan.outputs.plan_path }}
@@ -53,7 +53,7 @@ jobs:
       - name: Attempt the stale saved plan
         id: stale
         continue-on-error: true
-        uses: dflook/tofu-apply@cf65a333228c1a4faa7f95bdd4328bf17513e638
+        uses: dflook/tofu-apply@v3
         with:
           path: proof/config
           plan_path: ${{ steps.earlier.outputs.plan_path }}
