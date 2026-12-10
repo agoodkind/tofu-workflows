@@ -82,8 +82,22 @@
         "/^Dockerfile\\.terrakube$/"
       ],
       "matchStrings": [
-        "(?m)^ARG GH_(?:AMD64|ARM64)_VERSION=(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)\\nARG GH_(?:AMD64|ARM64)_SHA256=(?<currentDigest>[a-f0-9]{64})$"
+        "(?m)^ADD --checksum=sha256:(?<currentDigest>[a-f0-9]{64}) https://github\\.com/cli/cli/releases/download/(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)/gh_[0-9]+\\.[0-9]+\\.[0-9]+_linux_amd64\\.tar\\.gz"
       ],
+      "autoReplaceStringTemplate": "ADD --checksum=sha256:{{{newDigest}}} https://github.com/cli/cli/releases/download/{{{newValue}}}/gh_{{{replace \"^v\" \"\" newValue}}}_linux_amd64.tar.gz",
+      "depNameTemplate": "cli/cli",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^Dockerfile\\.terrakube$/"
+      ],
+      "matchStrings": [
+        "(?m)^ADD --checksum=sha256:(?<currentDigest>[a-f0-9]{64}) https://github\\.com/cli/cli/releases/download/(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)/gh_[0-9]+\\.[0-9]+\\.[0-9]+_linux_arm64\\.tar\\.gz"
+      ],
+      "autoReplaceStringTemplate": "ADD --checksum=sha256:{{{newDigest}}} https://github.com/cli/cli/releases/download/{{{newValue}}}/gh_{{{replace \"^v\" \"\" newValue}}}_linux_arm64.tar.gz",
       "depNameTemplate": "cli/cli",
       "datasourceTemplate": "github-release-attachments",
       "versioningTemplate": "semver"
