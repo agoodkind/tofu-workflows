@@ -88,6 +88,21 @@ func TestParseProviderMirrors(t *testing.T) {
 					want: errInvalidMirrorSource,
 				},
 				{
+					name: "dotdot source traversal",
+					raw:  "../../tmp/evil=owner/repo",
+					want: errInvalidMirrorSource,
+				},
+				{
+					name: "dot source segment",
+					raw:  "registry.example.com/./provider=owner/repo",
+					want: errInvalidMirrorSource,
+				},
+				{
+					name: "backslash in source",
+					raw:  "registry.example.com/..\\evil=owner/repo",
+					want: errInvalidMirrorSource,
+				},
+				{
 					name: "missing repo slash",
 					raw:  "registry.opentofu.org/agoodkind/opadmin=onepassword-admin",
 					want: errInvalidMirrorRepo,

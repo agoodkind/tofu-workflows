@@ -145,7 +145,7 @@ func parseMirrorEntry(entry string) (ProviderMirror, error) {
 }
 
 func validateMirrorSource(source string) (string, error) {
-	if strings.ContainsAny(source, " \t\n\r") {
+	if strings.ContainsAny(source, " \t\n\r\\") {
 		slog.Error(
 			"invalid provider mirror source",
 			"source",
@@ -158,7 +158,8 @@ func validateMirrorSource(source string) (string, error) {
 	}
 
 	segments := strings.Split(source, sourcePathSeparator)
-	if slices.Contains(segments, "") {
+	if slices.Contains(segments, "") || slices.Contains(segments, ".") ||
+		slices.Contains(segments, "..") {
 		slog.Error(
 			"invalid provider mirror source",
 			"source",
