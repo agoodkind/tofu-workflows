@@ -99,10 +99,11 @@ func TestQueueDeploymentUsesPositionalName(t *testing.T) {
 			name,
 			func(t *testing.T) {
 				operations := &recordingOperations{}
-				args := []string{name, testCheckout}
+				wantArgs := []string{name, testCheckout}
 
-				output, err := execute(t, operations, args...)
-				if err != nil || output != "" || !reflect.DeepEqual(operations.deployArgs, args) {
+				output, err := execute(t, operations, deployCommandName, name, testCheckout)
+				if err != nil || output != "" ||
+					!reflect.DeepEqual(operations.deployArgs, wantArgs) {
 					t.Fatalf(
 						"deploy called with %v, output %q, error %v",
 						operations.deployArgs,
@@ -170,7 +171,8 @@ func TestQueueRejectsInvalidArgumentsBeforeCallingOperations(t *testing.T) {
 		args []string
 		want error
 	}{
-		{name: "missing checkout", args: []string{matrixDeployMode}},
+		{name: "positional args on queue noun", args: []string{matrixDeployMode, testCheckout}},
+		{name: "missing deploy checkout", args: []string{deployCommandName, matrixDeployMode}},
 		{name: "missing matrix mode", args: []string{matrixCommandName, testCheckout}},
 		{
 			name: "invalid matrix mode",
@@ -212,7 +214,9 @@ func TestQueueHelpFlagShowsUsage(t *testing.T) {
 	operations := &recordingOperations{}
 
 	output, err := execute(t, operations, testHelpFlag)
-	if err != nil || !strings.Contains(output, rootUsage) || operations.deployArgs != nil {
+	if err != nil || !strings.Contains(output, rootUsage) ||
+		!strings.Contains(output, deployCommandName) ||
+		operations.deployArgs != nil {
 		t.Fatalf(
 			"help called deployment with %v, output %q, error %v",
 			operations.deployArgs,

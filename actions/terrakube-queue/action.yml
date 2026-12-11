@@ -22,4 +22,4 @@ runs:
       env:
         TERRAKUBE_TARGET_COMMIT: ${{ inputs.commit }}
         TERRAKUBE_CHECKOUT_PATH: ${{ inputs.path }}
-      run: go run ./cmd/terrakube-queue submit
+      run: go run ./cmd/tofu-workflows queue submit
