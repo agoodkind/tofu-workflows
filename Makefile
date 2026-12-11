@@ -1,5 +1,5 @@
-BINARY := terrakube-queue
-CMD := ./cmd/terrakube-queue
+BINARY := tofu-workflows
+CMD := ./cmd/tofu-workflows
 GO_MK_MODULES := go-build.mk
 
 GO_TEST_TARGETS := ./cmd/... ./internal/...

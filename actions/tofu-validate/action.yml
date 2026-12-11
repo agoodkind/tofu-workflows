@@ -1,0 +1,35 @@
+# This composite action runs tofu-workflows workspace validate so caller repositories validate OpenTofu workspaces with mirrored providers.
+name: Validate OpenTofu workspaces
+description: Discover OpenTofu workspaces and run tofu init and tofu validate with optional GitHub provider mirrors.
+inputs:
+  directory:
+    description: Root directory to scan for OpenTofu workspaces.
+    required: false
+    default: 'opentofu'
+  exclude:
+    description: Comma-separated directory names to exclude during workspace discovery.
+    required: false
+    default: 'modules,hosts,sites'
+  provider-mirrors:
+    description: Newline- or comma-separated provider mirror mappings in <source>=<owner/repo> form.
+    required: false
+    default: ''
+  github-token:
+    description: GitHub token used to query provider release metadata and download release assets.
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: ${{ github.action_path }}/../../go.mod
+        cache: false
+    - shell: bash
+      working-directory: ${{ github.action_path }}/../..
+      env:
+        TOFU_VALIDATE_DIRECTORY: ${{ inputs.directory }}
+        TOFU_VALIDATE_EXCLUDE: ${{ inputs.exclude }}
+        TOFU_VALIDATE_PROVIDER_MIRRORS: ${{ inputs.provider-mirrors }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: go run ./cmd/tofu-workflows workspace validate

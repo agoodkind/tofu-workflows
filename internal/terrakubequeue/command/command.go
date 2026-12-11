@@ -16,7 +16,9 @@ import (
 )
 
 const (
-	rootUsage               = "terrakube-queue <deployment> <checkout>"
+	rootUsage               = "queue"
+	deployCommandName       = "deploy"
+	deployUsage             = deployCommandName + " <deployment> <checkout>"
 	matrixCommandName       = "matrix"
 	matrixUsage             = matrixCommandName + " <checkout> <" + matrixDeployMode + "|" + matrixPreviewMode + ">"
 	affectedCommandName     = "affected"
@@ -81,11 +83,15 @@ type Operations interface {
 	Submit(ctx context.Context, checkout, base, head string) error
 }
 
-// New constructs the Terrakube deployment queue command.
+// New constructs the Terrakube deployment queue noun command.
 //
-// Deploy one target with the root command. Matrix and affected print
-// results for workflows. Submit queues commit jobs from explicit checkout
-// and commit arguments or from GitHub Actions environment metadata.
+// Explicit verb subcommands handle deployment, matrix listing, change
+// detection, and commit submission:
+//
+//   - deploy advances one enrolled target in merge order.
+//   - matrix prints deployment targets as JSON.
+//   - affected checks whether a commit range changes a target.
+//   - submit queues commit jobs from explicit arguments or CI metadata.
 //
 // Example: with GITHUB_WORKSPACE="/work/configs",
 // GITHUB_EVENT_NAME="workflow_dispatch", and
@@ -102,7 +108,35 @@ func New(operations Operations) *cobra.Command {
 	root := &cobra.Command{
 		Use:   rootUsage,
 		Short: "Submit reviewed commits to Terrakube in merge order",
-		Args:  cobra.ExactArgs(deployArgCount),
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
+		},
+		SilenceErrors:         true,
+		SilenceUsage:          true,
+		DisableFlagsInUseLine: true,
+	}
+	root.CompletionOptions.DisableDefaultCmd = true
+	root.SetHelpCommand(&cobra.Command{
+		Use:    reservedHelpCommandName,
+		Hidden: true,
+	})
+	root.AddCommand(
+		deployCommand(operations),
+		matrixCommand(operations),
+		affectedCommand(operations),
+		submitCommand(operations),
+	)
+
+	return root
+}
+
+func deployCommand(operations Operations) *cobra.Command {
+	return &cobra.Command{
+		Use:                   deployUsage,
+		Short:                 "Advance one enrolled workspace in merge order",
+		Args:                  cobra.ExactArgs(deployArgCount),
+		DisableFlagsInUseLine: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := operations.Deploy(cmd.Context(), args[0], args[1]); err != nil {
 				slog.ErrorContext(
@@ -119,22 +153,7 @@ func New(operations Operations) *cobra.Command {
 
 			return nil
 		},
-		SilenceErrors:         true,
-		SilenceUsage:          true,
-		DisableFlagsInUseLine: true,
 	}
-	root.CompletionOptions.DisableDefaultCmd = true
-	root.SetHelpCommand(&cobra.Command{
-		Use:    reservedHelpCommandName,
-		Hidden: true,
-	})
-	root.AddCommand(
-		matrixCommand(operations),
-		affectedCommand(operations),
-		submitCommand(operations),
-	)
-
-	return root
 }
 
 func matrixCommand(operations Operations) *cobra.Command {
