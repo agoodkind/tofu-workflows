@@ -1,10 +1,1 @@
 # golangci-lint: generated_at=2026-12-10T04:06:22Z
-internal/input/input.go:86:3: return with no blank line before (nlreturn)	# golangci-lint:first_added=2026-11-09T03:18:31Z last_seen=2026-11-10T07:35:30Z
-internal/input/input.go:49:14: do not define dynamic errors, use wrapped static errors instead: "errors.New(\"path must be relative and remain beneath the checkout\")" (err113)	# golangci-lint:first_added=2026-11-09T03:18:31Z last_seen=2026-11-10T07:35:30Z
-internal/input/input.go:70:14: do not define dynamic errors, use wrapped static errors instead: "errors.New(\"path resolves outside the checkout\")" (err113)	# golangci-lint:first_added=2026-11-09T03:18:31Z last_seen=2026-11-10T07:35:30Z
-internal/input/input.go:90:14: do not define dynamic errors, use wrapped static errors instead: "errors.New(\"input must be a regular file\")" (err113)	# golangci-lint:first_added=2026-11-09T03:18:31Z last_seen=2026-11-10T07:35:30Z
-internal/input/json.go:14:15: do not define dynamic errors, use wrapped static errors instead: "errors.New(\n\t\"bundle must contain a JSON object with unique keys and string values\",\n)" (err113)	# golangci-lint:first_added=2026-11-09T03:18:31Z last_seen=2026-11-10T07:35:30Z
-internal/input/input.go:82:2: missing whitespace above this line (too many lines above return) (wsl_v5)	# golangci-lint:first_added=2026-11-09T03:20:02Z last_seen=2026-11-09T03:20:02Z
-internal/input/json.go:16:2: missing whitespace above this line (too many lines above return) (wsl_v5)	# golangci-lint:first_added=2026-11-09T03:20:02Z last_seen=2026-11-09T03:20:02Z
-internal/input/json.go:13:5: avoid inline error handling using `if err := ...; err != nil`; use plain assignment `err := ...` (noinlineerr)	# golangci-lint:first_added=2026-11-09T03:18:31Z last_seen=2026-11-09T03:18:31Z
-internal/input/json.go:16:2: return with no blank line before (nlreturn)	# golangci-lint:first_added=2026-11-09T03:18:31Z last_seen=2026-11-09T03:18:31Z
