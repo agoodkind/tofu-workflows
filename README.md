@@ -1,36 +1,60 @@
-# Validate deployment inputs
+# Terrakube Deployment Queue
 
-Use this Docker action to check a deployment configuration and optional release
-metadata on a Linux amd64 GitHub Actions runner.
+`terrakube-queue` reads reviewed deployment enrollments from `.github/terrakube/enrollments.json` on `origin/main` and submits Terrakube jobs in Git first-parent merge order.
 
-## Configure validation
+## Queue deployments with the composite action
 
-1. Check out the repository that contains the reviewed deployment configuration.
-2. Pin the action to a reviewed commit. Replace `REVIEWED_COMMIT_SHA` in the
-   example with that commit's full SHA.
-3. Set `config` to the deployment set JSON file relative to the checkout. The
-   example uses a sample path; replace `deployment-set.json` with the actual path.
+The [composite action](actions/terrakube-queue/action.yml) installs the Go toolchain declared in `go.mod` and runs `terrakube-queue submit` against a checked-out configuration repository. Caller jobs require `id-token: write` permission so the CLI can request a GitHub OIDC token for the `terrakube-deploy` audience.
 
 ```yaml
-steps:
-  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-    with:
-      persist-credentials: false
-  - uses: agoodkind/tofu-workflows@REVIEWED_COMMIT_SHA
-    with:
-      config: deployment-set.json
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  queue:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: agoodkind/tofu-workflows/actions/terrakube-queue@REVIEWED_COMMIT_SHA
+        with:
+          path: '.'
 ```
 
-The action reports a failure when required inputs or configuration are invalid.
+The composite action accepts two optional inputs.
 
-## Check release metadata
+Action inputs:
 
-1. Set either `manifest` to a release JSON file or `artifact` to its ZIP archive.
-   Use paths relative to the checkout.
-2. Read the expected build run ID and attempt from authenticated GitHub metadata.
-3. Pass those values as `expected-run-id` and `expected-attempt`.
+| Input | Default | Description |
+| --- | --- | --- |
+| `commit` | `''` | Target commit SHA for manual `workflow_dispatch` runs |
+| `path` | `.` | Checkout path relative to `GITHUB_WORKSPACE` or an absolute path |
 
-## References
+## Subcommands
 
-- [Deployment input and release contracts](https://github.com/agoodkind/tofu-workflows/blob/6c5e5e807881cbf7275ed54fe3562a318b9da77d/docs/superpowers/plans/2026-10-22-deployment-contracts.md#define-workspace-and-release-inputs)
-- [GitHub Docker action support](https://docs.github.com/en/actions/reference/workflows-and-actions/dockerfile-support)
+`terrakube-queue` provides four operations for GitHub Actions workflows and local tooling.
+
+Available commands:
+
+| Command | Arguments | Behavior |
+| --- | --- | --- |
+| `terrakube-queue` | `<deployment> <checkout>` | Advances the promotion branch for one enrolled workspace in merge order and waits for each Terrakube job to finish |
+| `terrakube-queue matrix` | `<checkout> <deploy\|preview>` | Prints enrolled workspace targets as JSON, filtering to enabled targets for `deploy` and including disabled targets for `preview` |
+| `terrakube-queue affected` | `<checkout> <root> <base> <head>` | Prints `true` when commits between `base` and `head` change `<root>`, its `shared_inputs`, local OpenTofu modules, or referenced files |
+| `terrakube-queue submit` | `[<checkout> <base> <head>]` | Queues Terrakube commit jobs in first-parent merge order for affected enabled targets with a `workspace_id`, skipping commits that already have a matching job |
+
+When `terrakube-queue submit` runs without positional arguments, it reads the checkout directory from `TERRAKUBE_CHECKOUT_PATH` and `GITHUB_WORKSPACE`, and determines the commit range from the GitHub Actions event:
+
+1. On `push` events, it reads `before` and `after` from `GITHUB_EVENT_PATH`, using `GITHUB_SHA` when `after` is empty and comparing `after` against its first parent when `before` is empty or all zeros.
+2. On `workflow_dispatch` events, it reads `TERRAKUBE_TARGET_COMMIT`, `inputs.commit` in `GITHUB_EVENT_PATH`, or `GITHUB_SHA`, and compares that commit against its first parent.
+
+## Terrakube API configuration
+
+`terrakube-queue submit` reads the repository name from `PROMOTION_GITHUB_REPOSITORY` or `GITHUB_REPOSITORY`, and reads `TERRAKUBE_API_URL`, `TERRAKUBE_ORGANIZATION_ID`, and `TERRAKUBE_TEMPLATE_ID` from environment variables before falling back to the `terrakube` block in `.github/terrakube/enrollments.json`. Promotion-branch deployments with `terrakube-queue <deployment> <checkout>` also read `PROMOTION_ENVIRONMENT`, `PROMOTION_GITHUB_TOKEN`, `TERRAKUBE_BASELINE_SHA`, and `TERRAKUBE_WORKSPACE_ID`.
+
+## Terrakube executor image
+
+The [Terrakube executor image definition](Dockerfile.terrakube) extends `azbuilder/executor:2.34.3` with `tofu`, `gh`, and `op` and publishes to `ghcr.io/agoodkind/tofu-workflows-terrakube-executor`.

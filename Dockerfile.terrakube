@@ -1,17 +1,3 @@
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS build
-ARG TARGETARCH
-ENV CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH
-COPY . /src/tofu-workflows
-WORKDIR /src/tofu-workflows
-RUN go build -mod=readonly -trimpath -buildvcs=false -o /out/terrakube-configs ./cmd/terrakube-configs
-
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS configsctl
-ARG TARGETARCH
-WORKDIR /release
-ADD https://github.com/agoodkind/configsctl/releases/latest/download/configsctl_linux_${TARGETARCH}.tar.gz ./
-ADD https://github.com/agoodkind/configsctl/releases/latest/download/checksums.txt ./
-RUN sha256sum --check --ignore-missing checksums.txt && tar -xzf "configsctl_linux_${TARGETARCH}.tar.gz" configsctl
-
 FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS github-cli
 ARG TARGETARCH
 ADD --checksum=sha256:3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270 https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz /tmp/gh-amd64.tar.gz
@@ -24,5 +10,3 @@ FROM docker.io/azbuilder/executor:2.34.3@sha256:815bade5764fad24a293157516ad87f5
 COPY --from=ghcr.io/opentofu/opentofu:1.13.11@sha256:5223c0208298aa2af371ed072cb2401b60823c5508e56060d0b89d60c19a691f /usr/local/bin/tofu /usr/local/bin/tofu
 COPY --from=github-cli /tmp/gh /usr/local/bin/gh
 COPY --from=onepassword /usr/local/bin/op /usr/local/bin/op
-COPY --from=configsctl /release/configsctl /usr/local/bin/configsctl
-COPY --from=build /out/terrakube-configs /usr/local/bin/terrakube-configs

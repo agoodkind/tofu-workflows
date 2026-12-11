@@ -18,21 +18,3 @@ jobs:
       contents: read
       id-token: write
       attestations: write
-  packaging:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    permissions:
-      contents: read
-    env:
-      COMPOSE_PROJECT_NAME: tofu-workflows-packaging-${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: false
-      - run: make test GO_TEST_TARGETS='-tags=packaging -v -run TestActionContainer -count=1 -timeout=25m ./cmd/tofu-workflows'
-      - if: always()
-        run: docker compose --file compose.yml down --volumes --remove-orphans --rmi local
