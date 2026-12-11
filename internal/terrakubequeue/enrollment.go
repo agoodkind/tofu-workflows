@@ -48,6 +48,11 @@ var (
 
 // TerrakubeConfig configures the Terrakube API endpoint, organization, and job
 // template shared by enrolled workspaces.
+//
+// Validation requires canonical UUIDs for OrganizationID and TemplateID, and an
+// HTTP or HTTPS APIURL without credentials, query parameters, or fragments.
+// URLs such as "ftp://tf.example" or "https://api.example/v1?x=1" fail
+// validation when loading enrollments.
 type TerrakubeConfig struct {
 	APIURL         string `json:"api_url"`
 	OrganizationID string `json:"organization_id"`

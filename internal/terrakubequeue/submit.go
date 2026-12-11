@@ -44,11 +44,13 @@ type submitConfig struct {
 // PROMOTION_GITHUB_REPOSITORY or GITHUB_REPOSITORY.
 //
 // Example: commit A edits a shared module that alpha imports, and commit B
-// edits opentofu/beta/main.tf directly.
+// edits opentofu/beta/main.tf directly while TERRAKUBE_API_URL is unset and
+// enrollments.json provides terrakube.api_url.
 //
-//	// Queues alpha at commit A, then beta at commit B; repeats skip both.
-//	err := service.Submit(ctx, "./configs", baseSHA, commitB)
-//	fmt.Println(err) // <nil>
+//	// First call queues alpha at commitA and beta at commitB; second call skips both.
+//	firstErr := service.Submit(ctx, "./configs", baseSHA, commitB)
+//	replayErr := service.Submit(ctx, "./configs", baseSHA, commitB)
+//	fmt.Println(firstErr, replayErr) // <nil> <nil>
 func (service Service) Submit(ctx context.Context, checkout, base, head string) error {
 	baseSHA := canonicalCommit(base)
 	headSHA := canonicalCommit(head)

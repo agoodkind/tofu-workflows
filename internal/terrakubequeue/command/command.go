@@ -87,12 +87,17 @@ type Operations interface {
 // results for workflows. Submit queues commit jobs from explicit checkout
 // and commit arguments or from GitHub Actions environment metadata.
 //
-// Example: run submit with explicit arguments or zero arguments in CI.
+// Example: with GITHUB_WORKSPACE="/work/configs",
+// GITHUB_EVENT_NAME="workflow_dispatch", and
+// TERRAKUBE_TARGET_COMMIT="0123456789abcdef0123456789abcdef01234567",
+// running submit with zero positional arguments calls
+// operations.Submit(ctx, "/work/configs", targetSHA, targetSHA). Passing
+// explicit arguments bypasses the GitHub Actions environment lookup:
 //
-//	// Queues affected workspaces for base..head using the injected service.
 //	cmd := command.New(service)
-//	cmd.SetArgs([]string{"submit", "./configs", baseSHA, headSHA})
-//	err := cmd.ExecuteContext(ctx) // <nil> on success
+//	cmd.SetArgs([]string{"submit"})
+//	// Invokes service.Submit(ctx, "/work/configs", targetSHA, targetSHA).
+//	err := cmd.ExecuteContext(ctx)
 func New(operations Operations) *cobra.Command {
 	root := &cobra.Command{
 		Use:   rootUsage,
