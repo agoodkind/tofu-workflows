@@ -17,7 +17,10 @@ import (
 	strictjson "sigs.k8s.io/json"
 )
 
-const directoryName = "tofu-workflows-credentials"
+const (
+	directoryName = "tofu-workflows-credentials"
+	runnerTempEnv = "RUNNER_TEMP"
+)
 
 type ownedPath struct {
 	Path      string `json:"path"`
@@ -65,7 +68,7 @@ func verifyRunnerAncestors(directory string) error {
 }
 
 func openRunner() (*os.Root, error) {
-	directory := os.Getenv("RUNNER_TEMP")
+	directory := os.Getenv(runnerTempEnv)
 	if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory {
 		return nil, errors.New("RUNNER_TEMP must be a clean absolute directory path")
 	}
@@ -85,7 +88,7 @@ func openRunner() (*os.Root, error) {
 }
 
 func filePaths(files map[string]string) ([]string, string, error) {
-	base := filepath.Join(os.Getenv("RUNNER_TEMP"), directoryName)
+	base := filepath.Join(os.Getenv(runnerTempEnv), directoryName)
 
 	paths := make([]string, 0, len(files))
 	for _, path := range files {
@@ -291,7 +294,7 @@ func (storage *fileStorage) create(path string, data []byte) error {
 
 func (storage *fileStorage) write(values, files map[string]string) error {
 	for _, name := range slices.Sorted(maps.Keys(files)) {
-		relative, err := filepath.Rel(os.Getenv("RUNNER_TEMP"), files[name])
+		relative, err := filepath.Rel(os.Getenv(runnerTempEnv), files[name])
 		if err != nil {
 			slog.Error("Credential path resolution failed", "err", err)
 

@@ -18,12 +18,15 @@ const (
 	matrixUsage             = matrixCommandName + " <checkout> <" + matrixDeployMode + "|" + matrixPreviewMode + ">"
 	affectedCommandName     = "affected"
 	affectedUsage           = affectedCommandName + " <checkout> <root> <base> <head>"
+	submitCommandName       = "submit"
+	submitUsage             = submitCommandName + " <checkout> <base> <head>"
 	reservedHelpCommandName = "_help"
 	matrixDeployMode        = "deploy"
 	matrixPreviewMode       = "preview"
 	deployArgCount          = 2
 	matrixArgCount          = 2
 	affectedArgCount        = 4
+	submitArgCount          = 3
 )
 
 var errMatrixMode = errors.New(
@@ -39,6 +42,7 @@ type Operations interface {
 		includeDisabled bool,
 	) ([]terrakubequeue.Target, error)
 	Affected(ctx context.Context, checkout, root, base, head string) (bool, error)
+	Submit(ctx context.Context, checkout, base, head string) error
 }
 
 // New constructs the Terrakube deployment queue command.
@@ -79,7 +83,11 @@ func New(operations Operations) *cobra.Command {
 		Use:    reservedHelpCommandName,
 		Hidden: true,
 	})
-	root.AddCommand(matrixCommand(operations), affectedCommand(operations))
+	root.AddCommand(
+		matrixCommand(operations),
+		affectedCommand(operations),
+		submitCommand(operations),
+	)
 
 	return root
 }
@@ -139,6 +147,33 @@ func affectedCommand(operations Operations) *cobra.Command {
 				slog.ErrorContext(cmd.Context(), "write affected result", "err", err)
 
 				return fmt.Errorf("write affected result: %w", err)
+			}
+
+			return nil
+		},
+	}
+}
+
+func submitCommand(operations Operations) *cobra.Command {
+	return &cobra.Command{
+		Use:                   submitUsage,
+		Short:                 "Queue Terrakube jobs with commit IDs in merge order",
+		Args:                  cobra.ExactArgs(submitArgCount),
+		DisableFlagsInUseLine: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := operations.Submit(cmd.Context(), args[0], args[1], args[2]); err != nil {
+				slog.ErrorContext(
+					cmd.Context(),
+					"submit Terrakube jobs",
+					"base",
+					args[1],
+					"head",
+					args[2],
+					"err",
+					err,
+				)
+
+				return fmt.Errorf("submit %s..%s: %w", args[1], args[2], err)
 			}
 
 			return nil

@@ -61,7 +61,9 @@ func NewService(deps Dependencies) Service {
 // It uses the reviewed enrollment from the checkout to select the workspace.
 // For example, deploy the QA workspace of an enrolled application.
 //
-//	err := service.Deploy(ctx, "app-qa", "./deployment")
+//	if err := service.Deploy(ctx, "app-qa", "./deployment"); err != nil {
+//		return err
+//	}
 func (service Service) Deploy(ctx context.Context, deployment, checkout string) error {
 	entries, err := readTargets(ctx, checkout)
 	if err != nil {
@@ -78,6 +80,12 @@ func (service Service) Deploy(ctx context.Context, deployment, checkout string) 
 // For example, check whether a commit range affects the QA workspace.
 //
 //	changed, err := service.Affected(ctx, checkout, qaRoot, base, head)
+//	if err != nil {
+//		return err
+//	}
+//	if changed {
+//		slog.Info("workspace changed")
+//	}
 func (service Service) Affected(
 	ctx context.Context,
 	checkout string,
