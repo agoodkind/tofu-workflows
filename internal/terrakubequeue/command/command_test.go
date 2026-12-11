@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -216,6 +218,236 @@ func TestQueueHelpFlagShowsUsage(t *testing.T) {
 			operations.deployArgs,
 			output,
 			err,
+		)
+	}
+}
+
+func clearSubmitActionEnv(t *testing.T) {
+	t.Helper()
+
+	for _, key := range []string{
+		checkoutPathEnv,
+		targetCommitEnv,
+		githubWorkspaceEnv,
+		githubEventNameEnv,
+		githubEventPathEnv,
+		githubSHAEnv,
+	} {
+		t.Setenv(key, "")
+	}
+}
+
+func writeEventFile(t *testing.T, body string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "event.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+func TestQueueSubmitDeclarativeGitHubActionsMode(t *testing.T) {
+	beforeSHA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	afterSHA := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	githubSHA := "cccccccccccccccccccccccccccccccccccccccc"
+	inputSHA := "dddddddddddddddddddddddddddddddddddddddd"
+	overrideSHA := "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	workspaceDir := filepath.Join(t.TempDir(), "workspace")
+	absoluteDir := filepath.Join(t.TempDir(), "absolute-checkout")
+
+	for _, tc := range []struct {
+		name         string
+		env          map[string]string
+		eventBody    string
+		wantCheckout string
+		wantBase     string
+		wantHead     string
+	}{
+		{
+			name: "push event with before and after",
+			env: map[string]string{
+				githubWorkspaceEnv: workspaceDir,
+				checkoutPathEnv:    ".",
+				githubEventNameEnv: pushEventName,
+				githubSHAEnv:       githubSHA,
+			},
+			eventBody:    `{"before":"` + beforeSHA + `","after":"` + afterSHA + `"}`,
+			wantCheckout: workspaceDir,
+			wantBase:     beforeSHA,
+			wantHead:     afterSHA,
+		},
+		{
+			name: "push event with zero before SHA",
+			env: map[string]string{
+				githubWorkspaceEnv: workspaceDir,
+				checkoutPathEnv:    "configs",
+				githubEventNameEnv: pushEventName,
+				githubSHAEnv:       githubSHA,
+			},
+			eventBody:    `{"before":"` + zeroCommitSHA + `","after":"` + afterSHA + `"}`,
+			wantCheckout: filepath.Join(workspaceDir, "configs"),
+			wantBase:     afterSHA,
+			wantHead:     afterSHA,
+		},
+		{
+			name: "push event falls back to GITHUB_SHA when after is empty",
+			env: map[string]string{
+				checkoutPathEnv:    absoluteDir,
+				githubEventNameEnv: pushEventName,
+				githubSHAEnv:       githubSHA,
+			},
+			eventBody:    `{"before":"","after":""}`,
+			wantCheckout: absoluteDir,
+			wantBase:     githubSHA,
+			wantHead:     githubSHA,
+		},
+		{
+			name: "workflow_dispatch with explicit TERRAKUBE_TARGET_COMMIT",
+			env: map[string]string{
+				githubWorkspaceEnv: workspaceDir,
+				githubEventNameEnv: workflowDispatchEvent,
+				targetCommitEnv:    "  " + overrideSHA + "  ",
+				githubSHAEnv:       githubSHA,
+			},
+			eventBody:    `{"inputs":{"commit":"` + inputSHA + `"}}`,
+			wantCheckout: workspaceDir,
+			wantBase:     overrideSHA,
+			wantHead:     overrideSHA,
+		},
+		{
+			name: "workflow_dispatch with inputs.commit in event JSON",
+			env: map[string]string{
+				githubWorkspaceEnv: workspaceDir,
+				githubEventNameEnv: workflowDispatchEvent,
+				githubSHAEnv:       githubSHA,
+			},
+			eventBody:    `{"inputs":{"commit":"` + inputSHA + `"}}`,
+			wantCheckout: workspaceDir,
+			wantBase:     inputSHA,
+			wantHead:     inputSHA,
+		},
+		{
+			name: "workflow_dispatch falls back to GITHUB_SHA",
+			env: map[string]string{
+				githubWorkspaceEnv: workspaceDir,
+				githubEventNameEnv: workflowDispatchEvent,
+				githubSHAEnv:       githubSHA,
+			},
+			eventBody:    `{"inputs":{}}`,
+			wantCheckout: workspaceDir,
+			wantBase:     githubSHA,
+			wantHead:     githubSHA,
+		},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				clearSubmitActionEnv(t)
+
+				for key, value := range tc.env {
+					t.Setenv(key, value)
+				}
+
+				if tc.eventBody != "" {
+					t.Setenv(githubEventPathEnv, writeEventFile(t, tc.eventBody))
+				}
+
+				operations := &recordingOperations{}
+				output, err := execute(t, operations, submitCommandName)
+				wantArgs := []string{tc.wantCheckout, tc.wantBase, tc.wantHead}
+				if err != nil || output != "" || !reflect.DeepEqual(
+					operations.submitArgs,
+					wantArgs,
+				) {
+					t.Fatalf(
+						"submit called with %v (want %v), output %q, error %v",
+						operations.submitArgs,
+						wantArgs,
+						output,
+						err,
+					)
+				}
+			},
+		)
+	}
+}
+
+func TestQueueSubmitDeclarativeErrors(t *testing.T) {
+	workspaceDir := filepath.Join(t.TempDir(), "workspace")
+
+	for _, tc := range []struct {
+		name    string
+		env     map[string]string
+		wantErr error
+		wantMsg string
+	}{
+		{
+			name: "unsupported event name",
+			env: map[string]string{
+				githubWorkspaceEnv: workspaceDir,
+				githubEventNameEnv: "pull_request",
+			},
+			wantErr: errUnsupportedEvent,
+			wantMsg: "pull_request",
+		},
+		{
+			name: "empty event name",
+			env: map[string]string{
+				githubWorkspaceEnv: workspaceDir,
+			},
+			wantErr: errUnsupportedEvent,
+		},
+		{
+			name: "missing checkout path and workspace",
+			env: map[string]string{
+				checkoutPathEnv:    ".",
+				githubEventNameEnv: workflowDispatchEvent,
+				githubSHAEnv:       "cccccccccccccccccccccccccccccccccccccccc",
+			},
+			wantErr: errCheckoutPath,
+		},
+		{
+			name: "push event missing GITHUB_EVENT_PATH",
+			env: map[string]string{
+				githubWorkspaceEnv: workspaceDir,
+				githubEventNameEnv: pushEventName,
+			},
+			wantErr: errMissingEventPath,
+		},
+		{
+			name: "workflow_dispatch missing commit and GITHUB_SHA",
+			env: map[string]string{
+				githubWorkspaceEnv: workspaceDir,
+				githubEventNameEnv: workflowDispatchEvent,
+			},
+			wantErr: errMissingCommit,
+		},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				clearSubmitActionEnv(t)
+
+				for key, value := range tc.env {
+					t.Setenv(key, value)
+				}
+
+				operations := &recordingOperations{}
+				_, err := execute(t, operations, submitCommandName)
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("got error %v, want %v", err, tc.wantErr)
+				}
+
+				if tc.wantMsg != "" && !strings.Contains(err.Error(), tc.wantMsg) {
+					t.Fatalf("error %q does not mention %q", err.Error(), tc.wantMsg)
+				}
+
+				if operations.submitArgs != nil {
+					t.Fatalf("submit unexpectedly called with %v", operations.submitArgs)
+				}
+			},
 		)
 	}
 }

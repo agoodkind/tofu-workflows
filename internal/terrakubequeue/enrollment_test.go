@@ -3,7 +3,10 @@ package terrakubequeue
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
+
+	strictjson "sigs.k8s.io/json"
 )
 
 func TestEnrollmentRejectsOverlappingDeploymentAuthority(t *testing.T) {
@@ -113,5 +116,161 @@ func TestEnrollmentAcceptsDirectWorkspaceIDWithoutPromotionBranch(t *testing.T) 
 	catalog.Apps[0].Deployments[1].WorkspaceID = "not-a-uuid"
 	if _, err := catalog.targets(); !errors.Is(err, errRegistry) {
 		t.Fatalf("accepted non-canonical workspace_id: %v", err)
+	}
+}
+
+func TestEnrollmentTerrakubeConfigValidation(t *testing.T) {
+	enabled := true
+	validOrgID := "7efc00c8-a0b2-457b-bc78-61cf48a59871"
+	validTemplateID := "c257b944-b2ab-4ab7-b089-29451055ae75"
+	validWorkspaceID := "11111111-1111-4000-8000-111111111111"
+
+	rawValid := `{"version":1,"terrakube":{"api_url":"https://terrakube.example.invalid/api/v1","organization_id":"` +
+		validOrgID + `","template_id":"` + validTemplateID +
+		`"},"apps":[{"name":"configs","repository":"org/configs","deployments":[{"name":"alpha","root":"opentofu/alpha","workspace_id":"` +
+		validWorkspaceID + `","enabled":true,"shared_inputs":[]}]}]}`
+
+	var decoded registry
+	issues, decodeErr := strictjson.UnmarshalStrict([]byte(rawValid), &decoded)
+	if err := errors.Join(append(issues, decodeErr)...); err != nil {
+		t.Fatalf("strict unmarshal valid terrakube config: %v", err)
+	}
+
+	if decoded.Terrakube == nil ||
+		decoded.Terrakube.APIURL != "https://terrakube.example.invalid/api/v1" ||
+		decoded.Terrakube.OrganizationID != validOrgID ||
+		decoded.Terrakube.TemplateID != validTemplateID {
+		t.Fatalf("decoded terrakube config = %+v", decoded.Terrakube)
+	}
+
+	if _, err := decoded.targets(); err != nil {
+		t.Fatalf("valid https terrakube config rejected: %v", err)
+	}
+
+	makeCatalog := func(cfg *TerrakubeConfig) registry {
+		return registry{
+			Version:   1,
+			Terrakube: cfg,
+			Apps: []application{
+				{
+					Name:       "configs",
+					Repository: "org/configs",
+					Deployments: []Target{
+						{
+							Name:        "alpha",
+							Root:        "opentofu/alpha",
+							WorkspaceID: validWorkspaceID,
+							Enabled:     &enabled,
+							Shared:      []string{},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	validHTTP := makeCatalog(&TerrakubeConfig{
+		APIURL:         "http://localhost:8080/api/v1",
+		OrganizationID: validOrgID,
+		TemplateID:     validTemplateID,
+	})
+	if _, err := validHTTP.targets(); err != nil {
+		t.Fatalf("valid http terrakube config rejected: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		cfg  TerrakubeConfig
+	}{
+		{
+			name: "missing api_url",
+			cfg: TerrakubeConfig{
+				APIURL:         "",
+				OrganizationID: validOrgID,
+				TemplateID:     validTemplateID,
+			},
+		},
+		{
+			name: "missing organization_id",
+			cfg: TerrakubeConfig{
+				APIURL:         "https://terrakube.example.invalid/api/v1",
+				OrganizationID: "",
+				TemplateID:     validTemplateID,
+			},
+		},
+		{
+			name: "missing template_id",
+			cfg: TerrakubeConfig{
+				APIURL:         "https://terrakube.example.invalid/api/v1",
+				OrganizationID: validOrgID,
+				TemplateID:     "",
+			},
+		},
+		{
+			name: "invalid scheme",
+			cfg: TerrakubeConfig{
+				APIURL:         "ftp://terrakube.example.invalid/api/v1",
+				OrganizationID: validOrgID,
+				TemplateID:     validTemplateID,
+			},
+		},
+		{
+			name: "missing host",
+			cfg: TerrakubeConfig{
+				APIURL:         "https:///api/v1",
+				OrganizationID: validOrgID,
+				TemplateID:     validTemplateID,
+			},
+		},
+		{
+			name: "unparseable url",
+			cfg: TerrakubeConfig{
+				APIURL:         "https://terrakube.example.invalid:badport",
+				OrganizationID: validOrgID,
+				TemplateID:     validTemplateID,
+			},
+		},
+		{
+			name: "invalid organization_id uuid",
+			cfg: TerrakubeConfig{
+				APIURL:         "https://terrakube.example.invalid/api/v1",
+				OrganizationID: "not-a-uuid",
+				TemplateID:     validTemplateID,
+			},
+		},
+		{
+			name: "non-canonical uppercase organization_id",
+			cfg: TerrakubeConfig{
+				APIURL:         "https://terrakube.example.invalid/api/v1",
+				OrganizationID: strings.ToUpper(validOrgID),
+				TemplateID:     validTemplateID,
+			},
+		},
+		{
+			name: "invalid template_id uuid",
+			cfg: TerrakubeConfig{
+				APIURL:         "https://terrakube.example.invalid/api/v1",
+				OrganizationID: validOrgID,
+				TemplateID:     "not-a-uuid",
+			},
+		},
+		{
+			name: "non-canonical uppercase template_id",
+			cfg: TerrakubeConfig{
+				APIURL:         "https://terrakube.example.invalid/api/v1",
+				OrganizationID: validOrgID,
+				TemplateID:     strings.ToUpper(validTemplateID),
+			},
+		},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				catalog := makeCatalog(&tc.cfg)
+				if _, err := catalog.targets(); !errors.Is(err, errRegistry) {
+					t.Fatalf("expected invalid terrakube config error, got %v", err)
+				}
+			},
+		)
 	}
 }

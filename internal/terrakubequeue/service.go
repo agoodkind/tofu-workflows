@@ -16,6 +16,7 @@ import (
 const (
 	promotionEnvironmentEnv = "PROMOTION_ENVIRONMENT"
 	promotionRepositoryEnv  = "PROMOTION_GITHUB_REPOSITORY"
+	githubRepositoryEnv     = "GITHUB_REPOSITORY"
 	baselineSHAEnv          = "TERRAKUBE_BASELINE_SHA"
 	apiURLEnv               = "TERRAKUBE_API_URL"
 	organizationIDEnv       = "TERRAKUBE_ORGANIZATION_ID"

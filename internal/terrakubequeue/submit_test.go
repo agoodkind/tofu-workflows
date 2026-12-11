@@ -425,3 +425,156 @@ func TestSubmitRejectsCommitOutsideMain(t *testing.T) {
 		t.Fatalf("side branch commit returned %v, want %v", err, errCommitOutsideMain)
 	}
 }
+
+func TestSubmitFallsBackToEnrollmentTerrakubeConfigAndGitHubRepository(t *testing.T) {
+	fixture := createSubmitFixture(t)
+	enrollmentsWithTerrakube := fmt.Sprintf(
+		`{"version":1,"terrakube":{"api_url":%q,"organization_id":%q,"template_id":%q},"apps":[{"name":"configs","repository":%q,"deployments":[{"name":"alpha","root":"opentofu/alpha","workspace_id":%q,"enabled":true,"shared_inputs":[]},{"name":"beta","root":"opentofu/beta","workspace_id":%q,"enabled":true,"shared_inputs":[]}]}]}`,
+		receiptTestAPIURL,
+		submitTestOrgID,
+		submitTestTemplateID,
+		submitTestRepoName,
+		submitTestAlphaWSID,
+		submitTestBetaWSID,
+	)
+	if err := os.WriteFile(
+		filepath.Join(fixture.local, registryPath),
+		[]byte(enrollmentsWithTerrakube),
+		0o644,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := fixture.worktree.AddWithOptions(&git.AddOptions{All: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := fixture.worktree.Commit(
+		"Add terrakube enrollment config",
+		&git.CommitOptions{
+			Author: &object.Signature{
+				Name:  "Submit Test",
+				Email: "submit@example.invalid",
+				When:  time.Unix(0, 0),
+			},
+		},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := fixture.origin.PushContext(
+		t.Context(),
+		&git.PushOptions{RefSpecs: []config.RefSpec{submitTestMainRef}},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &fakeTerrakubeServer{existing: map[string]string{}}
+	env := map[string]string{
+		githubRepositoryEnv: submitTestRepoName,
+	}
+	service := NewService(Dependencies{
+		Environment: func(key string) string { return env[key] },
+		Token: func(_ context.Context, audience string) (string, error) {
+			if audience != deploymentAudience {
+				return "", fmt.Errorf("unexpected audience %s", audience)
+			}
+
+			return submitTestOIDCToken, nil
+		},
+		HTTPClient: &http.Client{Transport: receiptTransport(fake.roundTrip)},
+	})
+
+	if err := service.Submit(
+		t.Context(),
+		fixture.local,
+		fixture.betaEdit,
+		fixture.betaEdit,
+	); err != nil {
+		t.Fatalf("submit using enrollment terrakube fallback: %v", err)
+	}
+
+	if len(fake.submitted) != 1 || fake.submitted[0].workspaceID != submitTestBetaWSID ||
+		fake.submitted[0].commitID != fixture.betaEdit ||
+		fake.submitted[0].templateID != submitTestTemplateID {
+		t.Fatalf("submitted jobs = %+v", fake.submitted)
+	}
+
+	// Environment variables override the enrollment terrakube fallback and GITHUB_REPOSITORY.
+	overrideFake := &fakeTerrakubeServer{existing: map[string]string{}}
+	overrideEnv := map[string]string{
+		promotionRepositoryEnv: submitTestRepoName,
+		githubRepositoryEnv:    "wrong/repository",
+		apiURLEnv:              receiptTestAPIURL,
+	}
+	overrideService := NewService(Dependencies{
+		Environment: func(key string) string { return overrideEnv[key] },
+		Token: func(_ context.Context, audience string) (string, error) {
+			if audience != deploymentAudience {
+				return "", fmt.Errorf("unexpected audience %s", audience)
+			}
+
+			return submitTestOIDCToken, nil
+		},
+		HTTPClient: &http.Client{Transport: receiptTransport(overrideFake.roundTrip)},
+	})
+
+	if err := overrideService.Submit(
+		t.Context(),
+		fixture.local,
+		fixture.betaEdit,
+		fixture.betaEdit,
+	); err != nil {
+		t.Fatalf("submit with env override and enrollment fallback: %v", err)
+	}
+
+	if len(overrideFake.submitted) != 1 ||
+		overrideFake.submitted[0].workspaceID != submitTestBetaWSID {
+		t.Fatalf("override submitted jobs = %+v", overrideFake.submitted)
+	}
+}
+
+func TestSubmitRejectsMissingTerrakubeConfigOrRepository(t *testing.T) {
+	fixture := createSubmitFixture(t)
+	fake := &fakeTerrakubeServer{existing: map[string]string{}}
+
+	t.Run(
+		"missing repository",
+		func(t *testing.T) {
+			env := map[string]string{
+				apiURLEnv:         receiptTestAPIURL,
+				organizationIDEnv: submitTestOrgID,
+				templateIDEnv:     submitTestTemplateID,
+			}
+			service := NewService(Dependencies{
+				Environment: func(key string) string { return env[key] },
+				Token:       func(context.Context, string) (string, error) { return submitTestOIDCToken, nil },
+				HTTPClient:  &http.Client{Transport: receiptTransport(fake.roundTrip)},
+			})
+
+			err := service.Submit(t.Context(), fixture.local, fixture.betaEdit, fixture.betaEdit)
+			if !errors.Is(err, errSubmitRepository) {
+				t.Fatalf("missing repository returned %v, want %v", err, errSubmitRepository)
+			}
+		},
+	)
+
+	t.Run(
+		"missing terrakube api settings from both env and enrollment",
+		func(t *testing.T) {
+			env := map[string]string{
+				githubRepositoryEnv: submitTestRepoName,
+			}
+			service := NewService(Dependencies{
+				Environment: func(key string) string { return env[key] },
+				Token:       func(context.Context, string) (string, error) { return submitTestOIDCToken, nil },
+				HTTPClient:  &http.Client{Transport: receiptTransport(fake.roundTrip)},
+			})
+
+			err := service.Submit(t.Context(), fixture.local, fixture.betaEdit, fixture.betaEdit)
+			if !errors.Is(err, errAPIURL) {
+				t.Fatalf("missing API settings returned %v, want %v", err, errAPIURL)
+			}
+		},
+	)
+}

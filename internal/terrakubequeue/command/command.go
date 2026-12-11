@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue"
 	"github.com/spf13/cobra"
@@ -19,7 +22,7 @@ const (
 	affectedCommandName     = "affected"
 	affectedUsage           = affectedCommandName + " <checkout> <root> <base> <head>"
 	submitCommandName       = "submit"
-	submitUsage             = submitCommandName + " <checkout> <base> <head>"
+	submitUsage             = submitCommandName + " [<checkout> <base> <head>]"
 	reservedHelpCommandName = "_help"
 	matrixDeployMode        = "deploy"
 	matrixPreviewMode       = "preview"
@@ -27,11 +30,44 @@ const (
 	matrixArgCount          = 2
 	affectedArgCount        = 4
 	submitArgCount          = 3
+	checkoutPathEnv         = "TERRAKUBE_CHECKOUT_PATH"
+	targetCommitEnv         = "TERRAKUBE_TARGET_COMMIT"
+	githubWorkspaceEnv      = "GITHUB_WORKSPACE"
+	githubEventNameEnv      = "GITHUB_EVENT_NAME"
+	githubEventPathEnv      = "GITHUB_EVENT_PATH"
+	githubSHAEnv            = "GITHUB_SHA"
+	currentDirectoryPath    = "."
+	pushEventName           = "push"
+	workflowDispatchEvent   = "workflow_dispatch"
+	zeroCommitSHA           = "0000000000000000000000000000000000000000"
 )
 
-var errMatrixMode = errors.New(
-	"matrix mode must be " + matrixDeployMode + " or " + matrixPreviewMode,
+var (
+	errMatrixMode = errors.New(
+		"matrix mode must be " + matrixDeployMode + " or " + matrixPreviewMode,
+	)
+	errSubmitArgs = errors.New(
+		"submit accepts either 0 arguments or <checkout> <base> <head>",
+	)
+	errCheckoutPath = errors.New(
+		"set " + githubWorkspaceEnv + " or an absolute " + checkoutPathEnv,
+	)
+	errUnsupportedEvent = errors.New("unsupported " + githubEventNameEnv)
+	errMissingEventPath = errors.New(
+		githubEventPathEnv + " is required for " + pushEventName + " events",
+	)
+	errMissingCommit = errors.New(
+		"could not determine commit SHA from GitHub Actions environment",
+	)
 )
+
+type githubEventPayload struct {
+	Before string `json:"before"`
+	After  string `json:"after"`
+	Inputs struct {
+		Commit string `json:"commit"`
+	} `json:"inputs"`
+}
 
 // Operations defines the queue operations available through the command line.
 type Operations interface {
@@ -48,11 +84,20 @@ type Operations interface {
 // New constructs the Terrakube deployment queue command.
 //
 // Deploy one target with the root command. Matrix and affected print
-// results for workflows.
+// results for workflows. Submit queues commit jobs from explicit checkout
+// and commit arguments or from GitHub Actions environment metadata.
 //
-// For example, run the command with an injected service.
+// Example: with GITHUB_WORKSPACE="/work/configs",
+// GITHUB_EVENT_NAME="workflow_dispatch", and
+// TERRAKUBE_TARGET_COMMIT="0123456789abcdef0123456789abcdef01234567",
+// running submit with zero positional arguments calls
+// operations.Submit(ctx, "/work/configs", targetSHA, targetSHA). Passing
+// explicit arguments bypasses the GitHub Actions environment lookup:
 //
-//	err := command.New(service).ExecuteContext(ctx)
+//	cmd := command.New(service)
+//	cmd.SetArgs([]string{"submit"})
+//	// Invokes service.Submit(ctx, "/work/configs", targetSHA, targetSHA).
+//	err := cmd.ExecuteContext(ctx)
 func New(operations Operations) *cobra.Command {
 	root := &cobra.Command{
 		Use:   rootUsage,
@@ -158,25 +203,182 @@ func submitCommand(operations Operations) *cobra.Command {
 	return &cobra.Command{
 		Use:                   submitUsage,
 		Short:                 "Queue Terrakube jobs with commit IDs in merge order",
-		Args:                  cobra.ExactArgs(submitArgCount),
+		Args:                  validateSubmitArgs,
 		DisableFlagsInUseLine: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := operations.Submit(cmd.Context(), args[0], args[1], args[2]); err != nil {
+			checkout, base, head, err := resolveSubmitInputs(cmd.Context(), args)
+			if err != nil {
+				slog.ErrorContext(cmd.Context(), "resolve submit inputs", "err", err)
+
+				return err
+			}
+
+			if err := operations.Submit(cmd.Context(), checkout, base, head); err != nil {
 				slog.ErrorContext(
 					cmd.Context(),
 					"submit Terrakube jobs",
 					"base",
-					args[1],
+					base,
 					"head",
-					args[2],
+					head,
 					"err",
 					err,
 				)
 
-				return fmt.Errorf("submit %s..%s: %w", args[1], args[2], err)
+				return fmt.Errorf("submit %s..%s: %w", base, head, err)
 			}
 
 			return nil
 		},
 	}
+}
+
+func validateSubmitArgs(_ *cobra.Command, args []string) error {
+	if len(args) != 0 && len(args) != submitArgCount {
+		return errSubmitArgs
+	}
+
+	return nil
+}
+
+func resolveSubmitInputs(ctx context.Context, args []string) (string, string, string, error) {
+	if len(args) == submitArgCount {
+		return args[0], args[1], args[2], nil
+	}
+
+	checkout, err := resolveCheckoutDir(os.Getenv)
+	if err != nil {
+		return "", "", "", err
+	}
+
+	base, head, err := resolveCommitRange(ctx, os.Getenv)
+	if err != nil {
+		return "", "", "", err
+	}
+
+	return checkout, base, head, nil
+}
+
+func resolveCheckoutDir(getenv func(string) string) (string, error) {
+	checkoutPath := strings.TrimSpace(getenv(checkoutPathEnv))
+	workspace := strings.TrimSpace(getenv(githubWorkspaceEnv))
+
+	if checkoutPath == "" || checkoutPath == currentDirectoryPath {
+		if workspace == "" {
+			return "", errCheckoutPath
+		}
+
+		return workspace, nil
+	}
+
+	if filepath.IsAbs(checkoutPath) {
+		return checkoutPath, nil
+	}
+
+	if workspace == "" {
+		return "", errCheckoutPath
+	}
+
+	return filepath.Join(workspace, checkoutPath), nil
+}
+
+func resolveCommitRange(ctx context.Context, getenv func(string) string) (string, string, error) {
+	eventName := strings.TrimSpace(getenv(githubEventNameEnv))
+	switch eventName {
+	case pushEventName:
+		return resolvePushRange(ctx, getenv)
+	case workflowDispatchEvent:
+		return resolveDispatchRange(ctx, getenv)
+	default:
+		slog.ErrorContext(
+			ctx,
+			"unsupported GitHub Actions event",
+			"event",
+			eventName,
+			"err",
+			errUnsupportedEvent,
+		)
+
+		return "", "", fmt.Errorf("%w: %q", errUnsupportedEvent, eventName)
+	}
+}
+
+func resolvePushRange(ctx context.Context, getenv func(string) string) (string, string, error) {
+	eventPath := strings.TrimSpace(getenv(githubEventPathEnv))
+	if eventPath == "" {
+		return "", "", errMissingEventPath
+	}
+
+	payload, err := readGitHubEvent(ctx, eventPath)
+	if err != nil {
+		return "", "", err
+	}
+
+	head := strings.TrimSpace(payload.After)
+	if head == "" {
+		head = strings.TrimSpace(getenv(githubSHAEnv))
+	}
+
+	if head == "" {
+		return "", "", errMissingCommit
+	}
+
+	base := strings.TrimSpace(payload.Before)
+	if base == "" || base == zeroCommitSHA {
+		base = head
+	}
+
+	return base, head, nil
+}
+
+func resolveDispatchRange(ctx context.Context, getenv func(string) string) (string, string, error) {
+	target := strings.TrimSpace(getenv(targetCommitEnv))
+	if target == "" {
+		eventPath := strings.TrimSpace(getenv(githubEventPathEnv))
+		if eventPath != "" {
+			payload, err := readGitHubEvent(ctx, eventPath)
+			if err != nil {
+				return "", "", err
+			}
+
+			target = strings.TrimSpace(payload.Inputs.Commit)
+		}
+	}
+
+	if target == "" {
+		target = strings.TrimSpace(getenv(githubSHAEnv))
+	}
+
+	if target == "" {
+		return "", "", errMissingCommit
+	}
+
+	return target, target, nil
+}
+
+func readGitHubEvent(ctx context.Context, eventPath string) (githubEventPayload, error) {
+	cleaned := filepath.Clean(eventPath)
+	root, err := os.OpenRoot(filepath.Dir(cleaned))
+	if err != nil {
+		slog.ErrorContext(ctx, "open GitHub event directory", "path", cleaned, "err", err)
+
+		return githubEventPayload{}, fmt.Errorf("open GitHub event directory: %w", err)
+	}
+	defer root.Close()
+
+	data, err := root.ReadFile(filepath.Base(cleaned))
+	if err != nil {
+		slog.ErrorContext(ctx, "read GitHub event payload", "path", cleaned, "err", err)
+
+		return githubEventPayload{}, fmt.Errorf("read GitHub event payload: %w", err)
+	}
+
+	var payload githubEventPayload
+	if err := json.Unmarshal(data, &payload); err != nil {
+		slog.ErrorContext(ctx, "decode GitHub event payload", "path", cleaned, "err", err)
+
+		return githubEventPayload{}, fmt.Errorf("decode GitHub event payload: %w", err)
+	}
+
+	return payload, nil
 }

@@ -1,0 +1,25 @@
+# This composite action runs terrakube-queue submit from tofu-workflows so caller repositories queue Terrakube deployments declaratively.
+name: Queue Terrakube deployments
+description: Queue Terrakube deployment jobs in merge order for affected workspaces.
+inputs:
+  commit:
+    description: Target commit SHA for manual workflow_dispatch runs.
+    required: false
+    default: ''
+  path:
+    description: Checkout path relative to GITHUB_WORKSPACE or an absolute path.
+    required: false
+    default: '.'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: ${{ github.action_path }}/../../go.mod
+        cache: false
+    - shell: bash
+      working-directory: ${{ github.action_path }}/../..
+      env:
+        TERRAKUBE_TARGET_COMMIT: ${{ inputs.commit }}
+        TERRAKUBE_CHECKOUT_PATH: ${{ inputs.path }}
+      run: go run ./cmd/terrakube-queue submit
