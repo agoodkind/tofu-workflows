@@ -1,8 +1,7 @@
-BINARY := tofu-workflows
-CMD := ./cmd/tofu-workflows
+BINARY := terrakube-queue
+CMD := ./cmd/terrakube-queue
 GO_MK_MODULES := go-build.mk
 
-# Dedicated qualification workflows run the proof packages with their required services.
 GO_TEST_TARGETS := ./cmd/... ./internal/...
 
 include bootstrap.mk
