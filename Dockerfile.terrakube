@@ -14,8 +14,8 @@ RUN sha256sum --check --ignore-missing checksums.txt && tar -xzf "configsctl_lin
 
 FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS github-cli
 ARG TARGETARCH
-ADD --checksum=sha256:1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_amd64.tar.gz /tmp/gh-amd64.tar.gz
-ADD --checksum=sha256:b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024 https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_arm64.tar.gz /tmp/gh-arm64.tar.gz
+ADD --checksum=sha256:3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270 https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz /tmp/gh-amd64.tar.gz
+ADD --checksum=sha256:2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_arm64.tar.gz /tmp/gh-arm64.tar.gz
 RUN tar -xzf "/tmp/gh-${TARGETARCH}.tar.gz" -C /tmp --strip-components=2 --wildcards "gh_*_linux_${TARGETARCH}/bin/gh"
 
 FROM docker.io/1password/op:2.43.0@sha256:8e751969bdf5aa4e809486b1c49f5aff7ef342e0e4eabe7abbfc233c22543524 AS onepassword
