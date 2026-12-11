@@ -34,6 +34,7 @@ const (
 	deploymentAudience  = "terrakube-deploy"
 	mediaType           = "application/vnd.api+json"
 	jobType             = "job"
+	mainBranchName      = "main"
 )
 
 type apiClient struct {
@@ -132,30 +133,14 @@ func request[T resource | []resource](
 }
 
 func (client apiClient) Submit(ctx context.Context, sha string) (string, error) {
-	data, err := json.Marshal(envelope[resource]{Data: client.job(sha)})
-	if err != nil {
-		slog.ErrorContext(ctx, "encode Terrakube job", "error", err)
+	return client.submitRecord(ctx, client.job(sha))
+}
 
-		return "", fmt.Errorf("encode job: %w", err)
-	}
+func (client apiClient) SubmitCommit(ctx context.Context, sha string) (string, error) {
+	record := client.job(sha)
+	record.Attributes.Commit = sha
 
-	var response envelope[resource]
-	if err := request(
-		ctx,
-		client,
-		http.MethodPost,
-		jobAPIPath,
-		bytes.NewReader(data),
-		&response,
-	); err != nil {
-		return "", err
-	}
-
-	if response.Data.Type != jobType {
-		return "", errMissingJob
-	}
-
-	return response.Data.ID, nil
+	return client.submitRecord(ctx, record)
 }
 
 func (client apiClient) Lookup(ctx context.Context, sha string) ([]reconcile.Job, error) {
@@ -198,6 +183,33 @@ func (client apiClient) Lookup(ctx context.Context, sha string) ([]reconcile.Job
 	}
 
 	return jobs, nil
+}
+
+func (client apiClient) submitRecord(ctx context.Context, record resource) (string, error) {
+	data, err := json.Marshal(envelope[resource]{Data: record})
+	if err != nil {
+		slog.ErrorContext(ctx, "encode Terrakube job", "error", err)
+
+		return "", fmt.Errorf("encode job: %w", err)
+	}
+
+	var response envelope[resource]
+	if err := request(
+		ctx,
+		client,
+		http.MethodPost,
+		jobAPIPath,
+		bytes.NewReader(data),
+		&response,
+	); err != nil {
+		return "", err
+	}
+
+	if response.Data.Type != jobType {
+		return "", errMissingJob
+	}
+
+	return response.Data.ID, nil
 }
 
 func (client apiClient) validate() error {
@@ -254,6 +266,34 @@ func (client apiClient) verifyWorkspace(ctx context.Context, branch, expectedOri
 	return nil
 }
 
+func (client apiClient) verifyDirectWorkspace(ctx context.Context, expectedOrigin string) error {
+	var response envelope[resource]
+	if err := request(
+		ctx,
+		client,
+		http.MethodGet,
+		workspaceAPIPath+client.Workspace,
+		nil,
+		&response,
+	); err != nil {
+		return err
+	}
+
+	workspace := response.Data.Attributes
+	if response.Data.Type != workspaceType || response.Data.ID != client.Workspace ||
+		workspace.Branch != mainBranchName ||
+		workspace.RestrictApplyToConfiguredBranch ||
+		workspace.DefaultTemplate != client.Template {
+		return errDirectWorkspacePolicy
+	}
+
+	if !matchesPromotionRepository(workspace.Source, expectedOrigin) {
+		return errWorkspaceSource
+	}
+
+	return nil
+}
+
 func matchesPromotionRepository(actual, expected string) bool {
 	return expected != "" && (actual == expected || actual == expected+gitRepositorySuffix)
 }
@@ -263,9 +303,12 @@ var (
 	errMissingAPISettings = errors.New(
 		"configure organization, workspace and template UUIDs and GitHub OIDC",
 	)
-	errMissingJob      = errors.New("job API did not return a job")
-	errUnexpectedJob   = errors.New("job API returned a job outside the requested submission")
-	errWorkspacePolicy = errors.New("workspace branch or deployment template does not match")
+	errMissingJob            = errors.New("job API did not return a job")
+	errUnexpectedJob         = errors.New("job API returned a job outside the requested submission")
+	errWorkspacePolicy       = errors.New("workspace branch or deployment template does not match")
+	errDirectWorkspacePolicy = errors.New(
+		"workspace must track main with the configured template and allow commit-pinned runs",
+	)
 	errWorkspaceSource = errors.New(
 		"workspace must use the GitHub repository selected by the deployment job",
 	)

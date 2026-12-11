@@ -28,6 +28,7 @@ const (
 	appIndexPrefix         = "app:"
 	repositoryIndexPrefix  = "repo:"
 	targetNameIndexPrefix  = "name:"
+	workspaceIDIndexPrefix = "workspace:"
 	branchIndexPrefix      = "branch:"
 	environmentIndexPrefix = "env:"
 	workflowsDirectory     = ".github/workflows"
@@ -63,8 +64,9 @@ type releaseAdapter struct {
 type Target struct {
 	Name        string   `json:"name"`
 	Root        string   `json:"root"`
-	Branch      string   `json:"promotion_branch"`
-	Environment string   `json:"environment"`
+	WorkspaceID string   `json:"workspace_id,omitempty"`
+	Branch      string   `json:"promotion_branch,omitempty"`
+	Environment string   `json:"environment,omitempty"`
 	Enabled     *bool    `json:"enabled"`
 	Shared      []string `json:"shared_inputs"`
 }
@@ -80,9 +82,7 @@ func validRepoPath(value string) bool {
 }
 
 func (entry Target) valid() bool {
-	if !slug.MatchString(entry.Name) || !slug.MatchString(entry.Environment) ||
-		entry.Enabled == nil ||
-		entry.Shared == nil {
+	if !slug.MatchString(entry.Name) || entry.Enabled == nil || entry.Shared == nil {
 		return false
 	}
 
@@ -90,8 +90,7 @@ func (entry Target) valid() bool {
 		return false
 	}
 
-	branch, ok := strings.CutPrefix(entry.Branch, promotionBranchPrefix)
-	if !ok || !slug.MatchString(branch) {
+	if !entry.validIdentity() {
 		return false
 	}
 
@@ -103,6 +102,29 @@ func (entry Target) valid() bool {
 		}
 
 		shared[input] = true
+	}
+
+	return true
+}
+
+func (entry Target) validIdentity() bool {
+	if entry.WorkspaceID != "" && !isCanonicalUUID(entry.WorkspaceID) {
+		return false
+	}
+
+	if entry.WorkspaceID == "" && (entry.Branch == "" || entry.Environment == "") {
+		return false
+	}
+
+	if entry.Environment != "" && !slug.MatchString(entry.Environment) {
+		return false
+	}
+
+	if entry.Branch != "" {
+		branch, ok := strings.CutPrefix(entry.Branch, promotionBranchPrefix)
+		if !ok || !slug.MatchString(branch) {
+			return false
+		}
 	}
 
 	return true
@@ -133,9 +155,7 @@ func (catalog registry) targets() ([]Target, error) {
 		used[repositoryIndexPrefix+repo] = true
 
 		for _, entry := range app.Deployments {
-			if !entry.valid() || used[targetNameIndexPrefix+entry.Name] ||
-				used[branchIndexPrefix+entry.Branch] ||
-				used[environmentIndexPrefix+entry.Environment] {
+			if !entry.valid() || targetConflicts(used, entry) {
 				return nil, errRegistry
 			}
 
@@ -145,9 +165,7 @@ func (catalog registry) targets() ([]Target, error) {
 				}
 			}
 
-			used[targetNameIndexPrefix+entry.Name] = true
-			used[branchIndexPrefix+entry.Branch] = true
-			used[environmentIndexPrefix+entry.Environment] = true
+			recordTargetKeys(used, entry)
 			result = append(result, entry)
 		}
 	}
@@ -164,6 +182,37 @@ func (release releaseAdapter) valid() bool {
 		validRepoPath(release.Workflow) &&
 		path.Dir(release.Workflow) == workflowsDirectory &&
 		slices.Contains([]string{ymlExtension, yamlExtension}, path.Ext(release.Workflow))
+}
+
+func targetConflicts(used map[string]bool, entry Target) bool {
+	if used[targetNameIndexPrefix+entry.Name] {
+		return true
+	}
+
+	if entry.WorkspaceID != "" && used[workspaceIDIndexPrefix+entry.WorkspaceID] {
+		return true
+	}
+
+	if entry.Branch != "" && used[branchIndexPrefix+entry.Branch] {
+		return true
+	}
+
+	return entry.Environment != "" && used[environmentIndexPrefix+entry.Environment]
+}
+
+func recordTargetKeys(used map[string]bool, entry Target) {
+	used[targetNameIndexPrefix+entry.Name] = true
+	if entry.WorkspaceID != "" {
+		used[workspaceIDIndexPrefix+entry.WorkspaceID] = true
+	}
+
+	if entry.Branch != "" {
+		used[branchIndexPrefix+entry.Branch] = true
+	}
+
+	if entry.Environment != "" {
+		used[environmentIndexPrefix+entry.Environment] = true
+	}
 }
 
 func independentRoots(entries []Target) bool {

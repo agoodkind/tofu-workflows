@@ -28,6 +28,7 @@ type recordingOperations struct {
 	matrixCheckout string
 	matrixPreview  bool
 	affectedArgs   []string
+	submitArgs     []string
 }
 
 func (operations *recordingOperations) Deploy(
@@ -61,6 +62,17 @@ func (operations *recordingOperations) Affected(
 	operations.affectedArgs = []string{checkout, root, base, head}
 
 	return false, nil
+}
+
+func (operations *recordingOperations) Submit(
+	_ context.Context,
+	checkout string,
+	base string,
+	head string,
+) error {
+	operations.submitArgs = []string{checkout, base, head}
+
+	return nil
 }
 
 func execute(t *testing.T, operations Operations, args ...string) (string, error) {
@@ -141,6 +153,15 @@ func TestQueueAffectedWritesTheResult(t *testing.T) {
 	}
 }
 
+func TestQueueSubmitPassesCheckoutAndRange(t *testing.T) {
+	operations := &recordingOperations{}
+	args := []string{testCheckout, testBase, testHead}
+	output, err := execute(t, operations, append([]string{submitCommandName}, args...)...)
+	if err != nil || output != "" || !reflect.DeepEqual(operations.submitArgs, args) {
+		t.Fatalf("submit called with %v, output %q, error %v", operations.submitArgs, output, err)
+	}
+}
+
 func TestQueueRejectsInvalidArgumentsBeforeCallingOperations(t *testing.T) {
 	for _, scenario := range []struct {
 		name string
@@ -157,6 +178,10 @@ func TestQueueRejectsInvalidArgumentsBeforeCallingOperations(t *testing.T) {
 		{
 			name: "missing head",
 			args: []string{affectedCommandName, testCheckout, testWorkspace, testBase},
+		},
+		{
+			name: "missing submit head",
+			args: []string{submitCommandName, testCheckout, testBase},
 		},
 	} {
 		t.Run(
