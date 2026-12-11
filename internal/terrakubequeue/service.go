@@ -58,12 +58,16 @@ func NewService(deps Dependencies) Service {
 
 // Deploy advances one enrolled workspace in merge order.
 //
-// It uses the reviewed enrollment from the checkout to select the workspace.
-// For example, deploy the QA workspace of an enrolled application.
+// Deploy reads the reviewed enrollment on origin/main, moves the workspace's
+// promotion branch one affecting commit at a time, and waits until each
+// Terrakube job finishes before advancing.
 //
-//	if err := service.Deploy(ctx, "app-qa", "./deployment"); err != nil {
-//		return err
-//	}
+// Example: calling Deploy on a disabled workspace fails before contacting
+// Terrakube, while an enabled workspace returns nil once caught up.
+//
+//	// Returns an error when app-qa sets enabled=false in enrollments.json.
+//	err := service.Deploy(ctx, "app-qa", "./deployment")
+//	fmt.Println(err) // <nil> once caught up to origin/main
 func (service Service) Deploy(ctx context.Context, deployment, checkout string) error {
 	entries, err := readTargets(ctx, checkout)
 	if err != nil {
@@ -75,17 +79,15 @@ func (service Service) Deploy(ctx context.Context, deployment, checkout string) 
 
 // Affected reports whether a commit range changes the selected workspace.
 //
-// It checks the workspace root, its modules, and referenced files.
+// Affected checks the workspace root, its configured shared_inputs, its local
+// OpenTofu module imports, and referenced file or template paths.
 //
-// For example, check whether a commit range affects the QA workspace.
+// Example: a commit editing only a shared module that opentofu/qa imports
+// returns true, while a README-only commit returns false.
 //
-//	changed, err := service.Affected(ctx, checkout, qaRoot, base, head)
-//	if err != nil {
-//		return err
-//	}
-//	if changed {
-//		slog.Info("workspace changed")
-//	}
+//	// Returns true when b edits opentofu/modules/shared/main.tf.
+//	changed, err := service.Affected(ctx, "./configs", "opentofu/qa", a, b)
+//	fmt.Println(changed, err) // true <nil>
 func (service Service) Affected(
 	ctx context.Context,
 	checkout string,

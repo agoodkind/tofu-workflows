@@ -30,15 +30,18 @@ type submitConfig struct {
 }
 
 // Submit queues native Terrakube jobs with commit IDs in Git merge order for
-// every enabled workspace with changed files or imported modules between base
-// and head on main.
+// enabled workspaces with changed files or imported modules between base and
+// head on main.
 //
-// It skips commits that already have a matching Terrakube job and evaluates
-// the diff from the first parent of head to head when base equals head.
+// Submit skips commits that already have a matching Terrakube job. When base
+// equals head, Submit compares head against its first parent.
 //
-//	if err := service.Submit(ctx, "./configs", baseSHA, headSHA); err != nil {
-//		return err
-//	}
+// Example: commit A edits a shared module that alpha imports, and commit B
+// edits opentofu/beta/main.tf directly.
+//
+//	// Queues alpha at commit A, then beta at commit B; repeats skip both.
+//	err := service.Submit(ctx, "./configs", baseSHA, commitB)
+//	fmt.Println(err) // <nil>
 func (service Service) Submit(ctx context.Context, checkout, base, head string) error {
 	baseSHA := canonicalCommit(base)
 	headSHA := canonicalCommit(head)
