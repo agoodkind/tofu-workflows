@@ -15,6 +15,10 @@ import (
 var (
 	errCommitOutsideMain = errors.New("commit is outside main first-parent history")
 	errRootCommit        = errors.New("cannot compute parent diff for a root commit")
+	errSubmitRepository  = errors.New(
+		promotionRepositoryEnv + " or " + githubRepositoryEnv +
+			" must be a GitHub owner/repository name",
+	)
 )
 
 type commitStep struct {
@@ -34,7 +38,10 @@ type submitConfig struct {
 // head on main.
 //
 // Submit skips commits that already have a matching Terrakube job. When base
-// equals head, Submit compares head against its first parent.
+// equals head, Submit compares head against its first parent. Submit reads
+// Terrakube API settings from environment variables and falls back to the
+// reviewed enrollment's terrakube configuration, and reads the repository from
+// PROMOTION_GITHUB_REPOSITORY or GITHUB_REPOSITORY.
 //
 // Example: commit A edits a shared module that alpha imports, and commit B
 // edits opentofu/beta/main.tf directly.
@@ -49,17 +56,17 @@ func (service Service) Submit(ctx context.Context, checkout, base, head string) 
 		return errRevision
 	}
 
-	cfg, err := service.readSubmitConfig()
+	loaded, err := readEnrollment(ctx, checkout)
 	if err != nil {
 		return err
 	}
 
-	entries, err := readTargets(ctx, checkout)
+	cfg, err := service.readSubmitConfig(loaded.terrakube)
 	if err != nil {
 		return err
 	}
 
-	targets := enabledDirectTargets(entries)
+	targets := enabledDirectTargets(loaded.targets)
 	if len(targets) == 0 {
 		return nil
 	}
@@ -93,17 +100,24 @@ func (service Service) Submit(ctx context.Context, checkout, base, head string) 
 	return nil
 }
 
-func (service Service) readSubmitConfig() (submitConfig, error) {
+func (service Service) readSubmitConfig(fallback *TerrakubeConfig) (submitConfig, error) {
 	env := service.deps.Environment
-	repository := env(promotionRepositoryEnv)
+	repository := resolveSetting(env(promotionRepositoryEnv), env(githubRepositoryEnv))
 	if !repoName.MatchString(repository) || !validRepoPath(repository) {
-		return submitConfig{}, errPromotionRepository
+		return submitConfig{}, errSubmitRepository
+	}
+
+	var fallbackAPIURL, fallbackOrgID, fallbackTemplateID string
+	if fallback != nil {
+		fallbackAPIURL = fallback.APIURL
+		fallbackOrgID = fallback.OrganizationID
+		fallbackTemplateID = fallback.TemplateID
 	}
 
 	cfg := submitConfig{
-		baseURL:        env(apiURLEnv),
-		organization:   env(organizationIDEnv),
-		template:       env(templateIDEnv),
+		baseURL:        resolveSetting(env(apiURLEnv), fallbackAPIURL),
+		organization:   resolveSetting(env(organizationIDEnv), fallbackOrgID),
+		template:       resolveSetting(env(templateIDEnv), fallbackTemplateID),
 		expectedOrigin: githubHTTPSOrigin + repository,
 	}
 
@@ -120,6 +134,14 @@ func (service Service) readSubmitConfig() (submitConfig, error) {
 	}
 
 	return cfg, nil
+}
+
+func resolveSetting(primary, fallback string) string {
+	if primary != "" {
+		return primary
+	}
+
+	return fallback
 }
 
 func enabledDirectTargets(entries []Target) []Target {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -17,6 +18,7 @@ import (
 const (
 	registryVersion        = 1
 	registryPath           = ".github/terrakube/enrollments.json"
+	httpScheme             = "http"
 	appSlugPattern         = "^[a-z0-9]+(-[a-z0-9]+)*$"
 	repositoryNamePattern  = "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
 	repositoryPathPattern  = "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$"
@@ -44,9 +46,39 @@ var (
 	errDisabled = errors.New("deployment is disabled or its protected environment changed")
 )
 
+// TerrakubeConfig configures the Terrakube API endpoint, organization, and job
+// template shared by enrolled workspaces.
+type TerrakubeConfig struct {
+	APIURL         string `json:"api_url"`
+	OrganizationID string `json:"organization_id"`
+	TemplateID     string `json:"template_id"`
+}
+
+func (cfg TerrakubeConfig) valid() bool {
+	if cfg.APIURL == "" || !isCanonicalUUID(cfg.OrganizationID) ||
+		!isCanonicalUUID(cfg.TemplateID) {
+		return false
+	}
+
+	parsed, err := url.Parse(cfg.APIURL)
+	if err != nil || (parsed.Scheme != httpScheme && parsed.Scheme != httpsScheme) ||
+		parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" ||
+		parsed.Fragment != "" {
+		return false
+	}
+
+	return true
+}
+
 type registry struct {
-	Version int           `json:"version"`
-	Apps    []application `json:"apps"`
+	Version   int              `json:"version"`
+	Terrakube *TerrakubeConfig `json:"terrakube,omitempty"`
+	Apps      []application    `json:"apps"`
+}
+
+type enrollment struct {
+	terrakube *TerrakubeConfig
+	targets   []Target
 }
 type application struct {
 	Name        string          `json:"name"`
@@ -132,6 +164,10 @@ func (entry Target) validIdentity() bool {
 
 func (catalog registry) targets() ([]Target, error) {
 	if catalog.Version != registryVersion || catalog.Apps == nil {
+		return nil, errRegistry
+	}
+
+	if catalog.Terrakube != nil && !catalog.Terrakube.valid() {
 		return nil, errRegistry
 	}
 
@@ -234,26 +270,26 @@ func overlaps(left, right string) bool {
 		strings.HasPrefix(right, left+repoPathSeparator)
 }
 
-func readTargets(ctx context.Context, checkout string) ([]Target, error) {
+func readEnrollment(ctx context.Context, checkout string) (enrollment, error) {
 	source := gitSource{Directory: checkout}
 	repo, err := source.repository()
 	if err != nil {
-		return nil, err
+		return enrollment{}, err
 	}
 
 	commit, err := commitAtRef(repo, originMain)
 	if err != nil {
-		return nil, err
+		return enrollment{}, err
 	}
 
 	tree, err := commit.Tree()
 	if err != nil {
-		return nil, fmt.Errorf("read tree at %s: %w", commit.Hash, err)
+		return enrollment{}, fmt.Errorf("read tree at %s: %w", commit.Hash, err)
 	}
 
 	data, err := trackedContents(tree, registryPath)
 	if err != nil {
-		return nil, err
+		return enrollment{}, err
 	}
 
 	var catalog registry
@@ -261,20 +297,34 @@ func readTargets(ctx context.Context, checkout string) ([]Target, error) {
 	if err := errors.Join(append(issues, decodeErr)...); err != nil {
 		slog.ErrorContext(ctx, "read deployment enrollments", "err", err)
 
-		return nil, fmt.Errorf("decode reviewed enrollments: %w", err)
+		return enrollment{}, fmt.Errorf("decode reviewed enrollments: %w", err)
 	}
 
 	targets, err := catalog.targets()
 	if err != nil {
-		return nil, err
+		return enrollment{}, err
 	}
 
 	for _, entry := range targets {
 		_, err := tree.Tree(entry.Root)
 		if err != nil {
-			return nil, fmt.Errorf("read enrolled root %s at %s: %w", entry.Root, commit.Hash, err)
+			return enrollment{}, fmt.Errorf(
+				"read enrolled root %s at %s: %w",
+				entry.Root,
+				commit.Hash,
+				err,
+			)
 		}
 	}
 
-	return targets, nil
+	return enrollment{terrakube: catalog.Terrakube, targets: targets}, nil
+}
+
+func readTargets(ctx context.Context, checkout string) ([]Target, error) {
+	loaded, err := readEnrollment(ctx, checkout)
+	if err != nil {
+		return nil, err
+	}
+
+	return loaded.targets, nil
 }
