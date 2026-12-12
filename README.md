@@ -1,6 +1,6 @@
 # Tofu Workflows
 
-`tofu-workflows` provides OpenTofu workspace validation and Terrakube deployment queue automation under a single command-line tool and three GitHub Actions composite actions.
+`tofu-workflows` provides OpenTofu workspace validation, Terrakube deployment queue automation, and release manifest updates under a single command-line tool and four GitHub Actions composite actions.
 
 ## Validate workspaces with the composite action
 
@@ -100,6 +100,42 @@ Plan action inputs:
 | `path` | `.` | Checkout path relative to `GITHUB_WORKSPACE` or an absolute path |
 | `github-token` | `${{ github.token }}` | GitHub token used to read and update pull request comments |
 
+## Update release manifests with the composite action
+
+The [Terrakube release action](actions/terrakube-release/action.yml) installs the Go toolchain declared in [go.mod](go.mod) and runs `tofu-workflows release update` against a checked-out configuration repository. It reads `.github/terrakube/enrollments.json` from `origin/<branch>`, matches enabled deployments for `source-repository` that configure `release_manifest` and `release_mode`, and updates each manifest through the GitHub API either directly on `<branch>` or via a `release/<deployment>` pull request.
+
+```yaml
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: agoodkind/tofu-workflows/actions/terrakube-release@REVIEWED_COMMIT_SHA
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          source-repository: owner/app
+          commit: ${{ github.event.client_payload.commit }}
+          digests: ${{ toJSON(github.event.client_payload.digests) }}
+```
+
+Release action inputs:
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `github-token` | (required) | GitHub token with contents and pull-requests permissions for the target repository |
+| `source-repository` | (required) | Source application repository in `owner/repo` form |
+| `commit` | (required) | Full 40-character lowercase hexadecimal source commit SHA |
+| `digests` | (required) | JSON object mapping lowercase snake_case digest keys to `sha256:<64 hex>` values |
+| `repository` | `${{ github.repository }}` | Target configuration repository in `owner/repo` form |
+| `branch` | `main` | Target branch in the configuration repository |
+| `directory` | `.` | Checkout path relative to `GITHUB_WORKSPACE` or an absolute path |
+
 ## Workspace commands
 
 `tofu-workflows workspace validate` scans a root directory for subdirectories containing top-level `provider` blocks, downloads and SHA-256 verifies any configured GitHub provider releases into a temporary filesystem mirror, runs `tofu init -backend=false -input=false -no-color` and `tofu validate -no-color`, and removes `.terraform` and `.terraform.lock.hcl` after each workspace finishes.
@@ -140,6 +176,23 @@ When `tofu-workflows queue submit` runs without positional arguments, it reads t
 When `tofu-workflows queue plan` runs without positional arguments, it reads the checkout directory from `TERRAKUBE_CHECKOUT_PATH` and `GITHUB_WORKSPACE` and reads `pull_request.number`, `pull_request.base.sha`, `pull_request.head.sha`, and `pull_request.head.ref` from `GITHUB_EVENT_PATH` on `pull_request` events.
 
 `tofu-workflows queue submit` and `tofu-workflows queue plan` read the repository name from `PROMOTION_GITHUB_REPOSITORY` or `GITHUB_REPOSITORY`, and read `TERRAKUBE_API_URL`, `TERRAKUBE_ORGANIZATION_ID`, `TERRAKUBE_TEMPLATE_ID`, `TERRAKUBE_PLAN_TEMPLATE_ID`, and `TERRAKUBE_DASHBOARD_URL` from environment variables before falling back to the `terrakube` block in `.github/terrakube/enrollments.json`. Promotion-branch deployments with `tofu-workflows queue deploy <deployment> <checkout>` also read `PROMOTION_ENVIRONMENT`, `PROMOTION_GITHUB_TOKEN`, `TERRAKUBE_BASELINE_SHA`, and `TERRAKUBE_WORKSPACE_ID`.
+
+## Release commands
+
+`tofu-workflows release update` reads reviewed enrollments from `.github/terrakube/enrollments.json` on `origin/<branch>`, validates the source commit and digest map, renders indented JSON, and updates each matching enabled deployment's `release_manifest` via the GitHub API. Deployments with `release_mode` set to `direct` update `<branch>` directly; deployments set to `pull-request` update `release/<deployment>` and open or reuse a pull request into `<branch>`.
+
+Release update options:
+
+| Flag | Environment variable | Default | Description |
+| --- | --- | --- | --- |
+| `--source-repository` | `TERRAKUBE_RELEASE_SOURCE_REPOSITORY` | `''` | Source application repository in `owner/repo` form |
+| `--commit` | `TERRAKUBE_RELEASE_COMMIT` | `''` | Full 40-character lowercase hexadecimal source commit SHA |
+| `--digests` | `TERRAKUBE_RELEASE_DIGESTS` | `''` | JSON object mapping lowercase snake_case digest keys to `sha256:<64 hex>` values |
+| `--repository` | `TERRAKUBE_RELEASE_REPOSITORY` | `GITHUB_REPOSITORY` | Target configuration repository in `owner/repo` form |
+| `--branch` | `TERRAKUBE_RELEASE_BRANCH` | `main` | Target branch in the configuration repository |
+| `--directory` | `TERRAKUBE_RELEASE_DIRECTORY` | `.` | Checkout directory resolved against `GITHUB_WORKSPACE` when relative |
+
+The command authenticates GitHub API requests using `GITHUB_TOKEN` or `GH_TOKEN`, and supports `GITHUB_API_URL` for custom API endpoints.
 
 ## Terrakube executor image
 

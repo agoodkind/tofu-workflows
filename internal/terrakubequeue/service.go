@@ -28,6 +28,7 @@ const (
 	githubAuthEnv           = "GITHUB_TOKEN"
 	ghAuthEnv               = "GH_TOKEN"
 	githubAPIURLEnv         = "GITHUB_API_URL"
+	githubWorkspaceEnv      = "GITHUB_WORKSPACE"
 )
 
 var (

@@ -333,3 +333,112 @@ func TestEnrollmentTerrakubeConfigValidation(t *testing.T) {
 		)
 	}
 }
+
+func TestEnrollmentReleaseManifestValidation(t *testing.T) {
+	enabled := true
+	firstID := "11111111-1111-4000-8000-111111111111"
+	secondID := "22222222-2222-4000-8000-222222222222"
+
+	rawValid := `{"version":1,"apps":[{"name":"service","repository":"org/service","deployments":[` +
+		`{"name":"service-qa","root":"opentofu/service/qa","workspace_id":"` + firstID +
+		`","enabled":true,"shared_inputs":[],"release_manifest":"opentofu/service/qa/release.json","release_mode":"direct"},` +
+		`{"name":"service-prod","root":"opentofu/service/prod","workspace_id":"` + secondID +
+		`","enabled":true,"shared_inputs":[],"release_manifest":"opentofu/service/prod/manifests/release.json","release_mode":"pull-request"}` +
+		`]}]}`
+
+	var decoded registry
+	issues, decodeErr := strictjson.UnmarshalStrict([]byte(rawValid), &decoded)
+	if err := errors.Join(append(issues, decodeErr)...); err != nil {
+		t.Fatalf("strict unmarshal valid release targets: %v", err)
+	}
+
+	entries, err := decoded.targets()
+	if err != nil {
+		t.Fatalf("valid release targets rejected: %v", err)
+	}
+
+	if len(entries) != 2 ||
+		entries[0].ReleaseManifest != "opentofu/service/qa/release.json" ||
+		entries[0].ReleaseMode != "direct" ||
+		entries[1].ReleaseManifest != "opentofu/service/prod/manifests/release.json" ||
+		entries[1].ReleaseMode != "pull-request" {
+		t.Fatalf("decoded release targets = %+v", entries)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		manifest string
+		mode     string
+	}{
+		{
+			name:     "manifest without mode",
+			manifest: "opentofu/alpha/release.json",
+			mode:     "",
+		},
+		{
+			name:     "mode without manifest",
+			manifest: "",
+			mode:     "direct",
+		},
+		{
+			name:     "unsupported release mode",
+			manifest: "opentofu/alpha/release.json",
+			mode:     "manual",
+		},
+		{
+			name:     "manifest outside root",
+			manifest: "opentofu/other/release.json",
+			mode:     "direct",
+		},
+		{
+			name:     "manifest sharing root prefix without slash",
+			manifest: "opentofu/alpha-extra/release.json",
+			mode:     "direct",
+		},
+		{
+			name:     "manifest not ending in json",
+			manifest: "opentofu/alpha/release.yaml",
+			mode:     "pull-request",
+		},
+		{
+			name:     "manifest with parent traversal",
+			manifest: "opentofu/alpha/../alpha/release.json",
+			mode:     "direct",
+		},
+		{
+			name:     "manifest inside dotgit",
+			manifest: "opentofu/alpha/.git/release.json",
+			mode:     "direct",
+		},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				catalog := registry{
+					Version: 1,
+					Apps: []application{
+						{
+							Name:       "alpha",
+							Repository: "org/alpha",
+							Deployments: []Target{
+								{
+									Name:            "alpha-qa",
+									Root:            "opentofu/alpha",
+									WorkspaceID:     firstID,
+									Enabled:         &enabled,
+									Shared:          []string{},
+									ReleaseManifest: tc.manifest,
+									ReleaseMode:     tc.mode,
+								},
+							},
+						},
+					},
+				}
+
+				if _, err := catalog.targets(); !errors.Is(err, errRegistry) {
+					t.Fatalf("expected invalid enrollment error, got %v", err)
+				}
+			},
+		)
+	}
+}

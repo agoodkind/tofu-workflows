@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	git "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 	strictjson "sigs.k8s.io/json"
 )
 
@@ -36,14 +37,18 @@ const (
 	workflowsDirectory     = ".github/workflows"
 	ymlExtension           = ".yml"
 	yamlExtension          = ".yaml"
+	defaultBranch          = "main"
+	releaseModeDirect      = "direct"
+	releaseModePullRequest = "pull-request"
 )
 
 var (
-	slug        = regexp.MustCompile(appSlugPattern)
-	repoName    = regexp.MustCompile(repositoryNamePattern)
-	repoPath    = regexp.MustCompile(repositoryPathPattern)
-	errRegistry = errors.New("invalid Terrakube enrollment")
-	errDisabled = errors.New("deployment is disabled or its protected environment changed")
+	slug             = regexp.MustCompile(appSlugPattern)
+	repoName         = regexp.MustCompile(repositoryNamePattern)
+	repoPath         = regexp.MustCompile(repositoryPathPattern)
+	errRegistry      = errors.New("invalid Terrakube enrollment")
+	errDisabled      = errors.New("deployment is disabled or its protected environment changed")
+	errReleaseBranch = errors.New("branch must be a valid Git branch name")
 )
 
 // TerrakubeConfig configures the Terrakube API endpoint, organization, job
@@ -102,6 +107,7 @@ type registry struct {
 
 type enrollment struct {
 	terrakube *TerrakubeConfig
+	apps      []application
 	targets   []Target
 }
 type application struct {
@@ -118,13 +124,15 @@ type releaseAdapter struct {
 
 // Target identifies an enrolled deployment workspace.
 type Target struct {
-	Name        string   `json:"name"`
-	Root        string   `json:"root"`
-	WorkspaceID string   `json:"workspace_id,omitempty"`
-	Branch      string   `json:"promotion_branch,omitempty"`
-	Environment string   `json:"environment,omitempty"`
-	Enabled     *bool    `json:"enabled"`
-	Shared      []string `json:"shared_inputs"`
+	Name            string   `json:"name"`
+	Root            string   `json:"root"`
+	WorkspaceID     string   `json:"workspace_id,omitempty"`
+	Branch          string   `json:"promotion_branch,omitempty"`
+	Environment     string   `json:"environment,omitempty"`
+	Enabled         *bool    `json:"enabled"`
+	Shared          []string `json:"shared_inputs"`
+	ReleaseManifest string   `json:"release_manifest,omitempty"`
+	ReleaseMode     string   `json:"release_mode,omitempty"`
 }
 
 func validRepoPath(value string) bool {
@@ -146,7 +154,7 @@ func (entry Target) valid() bool {
 		return false
 	}
 
-	if !entry.validIdentity() {
+	if !entry.validIdentity() || !entry.validRelease() {
 		return false
 	}
 
@@ -184,6 +192,24 @@ func (entry Target) validIdentity() bool {
 	}
 
 	return true
+}
+
+func (entry Target) validRelease() bool {
+	if entry.ReleaseManifest == "" && entry.ReleaseMode == "" {
+		return true
+	}
+
+	if entry.ReleaseManifest == "" || entry.ReleaseMode == "" {
+		return false
+	}
+
+	if entry.ReleaseMode != releaseModeDirect && entry.ReleaseMode != releaseModePullRequest {
+		return false
+	}
+
+	return validRepoPath(entry.ReleaseManifest) &&
+		strings.HasPrefix(entry.ReleaseManifest, entry.Root+repoPathSeparator) &&
+		strings.HasSuffix(entry.ReleaseManifest, jsonExtension)
 }
 
 func (catalog registry) targets() ([]Target, error) {
@@ -295,13 +321,26 @@ func overlaps(left, right string) bool {
 }
 
 func readEnrollment(ctx context.Context, checkout string) (enrollment, error) {
+	return readEnrollmentAtBranch(ctx, checkout, defaultBranch)
+}
+
+func readEnrollmentAtBranch(
+	ctx context.Context,
+	checkout string,
+	branch string,
+) (enrollment, error) {
+	if !validBranchName(branch) {
+		return enrollment{}, errReleaseBranch
+	}
+
 	source := gitSource{Directory: checkout}
 	repo, err := source.repository()
 	if err != nil {
 		return enrollment{}, err
 	}
 
-	commit, err := commitAtRef(repo, originMain)
+	ref := plumbing.NewRemoteReferenceName(git.DefaultRemoteName, branch)
+	commit, err := commitAtRef(repo, ref)
 	if err != nil {
 		return enrollment{}, err
 	}
@@ -341,7 +380,15 @@ func readEnrollment(ctx context.Context, checkout string) (enrollment, error) {
 		}
 	}
 
-	return enrollment{terrakube: catalog.Terrakube, targets: targets}, nil
+	return enrollment{terrakube: catalog.Terrakube, apps: catalog.Apps, targets: targets}, nil
+}
+
+func validBranchName(branch string) bool {
+	if !validRepoPath(branch) {
+		return false
+	}
+
+	return plumbing.NewBranchReferenceName(branch).Validate() == nil
 }
 
 func readTargets(ctx context.Context, checkout string) ([]Target, error) {

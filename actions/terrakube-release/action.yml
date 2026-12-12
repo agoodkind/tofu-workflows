@@ -1,0 +1,46 @@
+# This composite action runs tofu-workflows release update so caller repositories update enrolled release manifests through the GitHub API.
+name: Update Terrakube release manifests
+description: Update enrolled release manifest files directly or via pull requests using the GitHub API.
+inputs:
+  github-token:
+    description: GitHub token with contents and pull-requests permissions for the target repository.
+    required: true
+  source-repository:
+    description: Source application repository in owner/repo form.
+    required: true
+  commit:
+    description: Full 40-character lowercase hexadecimal source commit SHA.
+    required: true
+  digests:
+    description: JSON object mapping lowercase snake_case digest keys to sha256:<64 hex> values.
+    required: true
+  repository:
+    description: Target configuration repository in owner/repo form.
+    required: false
+    default: ${{ github.repository }}
+  branch:
+    description: Target branch in the configuration repository.
+    required: false
+    default: main
+  directory:
+    description: Checkout path relative to GITHUB_WORKSPACE or an absolute path.
+    required: false
+    default: '.'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: ${{ github.action_path }}/../../go.mod
+        cache: false
+    - shell: bash
+      working-directory: ${{ github.action_path }}/../..
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        TERRAKUBE_RELEASE_SOURCE_REPOSITORY: ${{ inputs.source-repository }}
+        TERRAKUBE_RELEASE_COMMIT: ${{ inputs.commit }}
+        TERRAKUBE_RELEASE_DIGESTS: ${{ inputs.digests }}
+        TERRAKUBE_RELEASE_REPOSITORY: ${{ inputs.repository }}
+        TERRAKUBE_RELEASE_BRANCH: ${{ inputs.branch }}
+        TERRAKUBE_RELEASE_DIRECTORY: ${{ inputs.directory }}
+      run: go run ./cmd/tofu-workflows release update
