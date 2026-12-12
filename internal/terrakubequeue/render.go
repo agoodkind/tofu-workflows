@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -12,30 +13,52 @@ import (
 )
 
 const (
-	planCommentMarker      = "<!-- terrakube-plan -->"
-	applyCommentMarker     = "<!-- terrakube-apply -->"
-	planCommentHeading     = "Terrakube Plan"
-	applyCommentHeading    = "Terrakube Apply"
-	stepNamePlan           = "plan"
-	stepNameApply          = "apply"
-	stepStatusNotExecuted  = "notExecuted"
-	dashboardRunPathFormat = "/organizations/%s/workspaces/%s/runs/%s"
-	shortSHALength         = 7
-	maxCommentBytes        = 58000
-	minOutputBudgetBytes   = 64
-	defaultFenceLength     = 3
-	truncationNotice       = "\n... (output truncated; see full log in Terrakube)"
-	emptyOutputMessage     = "Terrakube did not return step output."
-	summaryNoChanges       = "No changes"
-	summaryFailed          = "Failed"
-	summaryCancelled       = "Cancelled"
-	summaryRejected        = "Rejected"
-	summaryCompleted       = "Completed"
-	summaryPending         = "Pending"
-	summaryQueued          = "Queued"
-	summaryRunning         = "Running"
-	summaryWaitingApproval = "Waiting for approval"
-	summaryApproved        = "Approved"
+	planCommentMarker       = "<!-- terrakube-plan -->"
+	applyCommentMarker      = "<!-- terrakube-apply -->"
+	planCommentHeading      = "📋 Terrakube Plan"
+	applyCommentHeading     = "🚀 Terrakube Apply"
+	stepNamePlan            = "plan"
+	stepNameApply           = "apply"
+	stepStatusNotExecuted   = "notExecuted"
+	dashboardRunPathFormat  = "/organizations/%s/workspaces/%s/runs/%s"
+	shortSHALength          = 7
+	maxCommentBytes         = 58000
+	minOutputBudgetBytes    = 64
+	defaultFenceLength      = 3
+	resourceCountMatchLen   = 5
+	resourceCountImportIdx  = 1
+	resourceCountAddIdx     = 2
+	resourceCountChangeIdx  = 3
+	resourceCountDestroyIdx = 4
+	truncationNotice        = "\n... (output truncated; see full log in Terrakube)"
+	emptyOutputMessage      = "Terrakube did not return step output."
+	summaryNoChanges        = "No changes"
+	summaryChanges          = "Changes"
+	summaryApplied          = "Applied"
+	summaryFailed           = "Failed"
+	summaryCancelled        = "Cancelled"
+	summaryRejected         = "Rejected"
+	summaryCompleted        = "Completed"
+	summaryPending          = "Pending"
+	summaryQueued           = "Queued"
+	summaryRunning          = "Running"
+	summaryWaitingApproval  = "Waiting for approval"
+	summaryApproved         = "Approved"
+	emojiPending            = "⏳"
+	emojiRunning            = "🔄"
+	emojiWaitingApproval    = "⏸️"
+	emojiApproved           = "👍"
+	emojiSuccess            = "✅"
+	emojiPlanChanges        = "📝"
+	emojiFailed             = "❌"
+	emojiCancelled          = "🚫"
+)
+
+type runKind string
+
+const (
+	runKindPlan  runKind = "plan"
+	runKindApply runKind = "apply"
 )
 
 var (
@@ -43,19 +66,32 @@ var (
 	ansiOSCPattern     = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 	ansiTwoBytePattern = regexp.MustCompile(`\x1b[@-Z\\-_]`)
 	planSummaryPattern = regexp.MustCompile(
-		`Plan: [0-9]+ to add, [0-9]+ to change, [0-9]+ to destroy\.`,
+		`Plan: (?:([0-9]+) to import, )?([0-9]+) to add, ([0-9]+) to change, ([0-9]+) to destroy\.`,
 	)
 	applySummaryPattern = regexp.MustCompile(
-		`Apply complete! Resources: [0-9]+ added, [0-9]+ changed, [0-9]+ destroyed\.`,
+		`Apply complete! Resources: (?:([0-9]+) imported, )?([0-9]+) added, ([0-9]+) changed, ([0-9]+) destroyed\.`,
 	)
 )
+
+type resourceCounts struct {
+	hasCounts bool
+	imported  int
+	add       int
+	change    int
+	destroy   int
+}
+
+func (counts resourceCounts) hasChanges() bool {
+	return counts.hasCounts &&
+		(counts.imported > 0 || counts.add > 0 || counts.change > 0 || counts.destroy > 0)
+}
 
 type trackedJob struct {
 	workspaceName string
 	workspaceID   string
 	jobID         string
 	status        reconcile.Status
-	summary       string
+	counts        resourceCounts
 	output        string
 }
 
@@ -114,30 +150,46 @@ func isFailureStatus(status reconcile.Status) bool {
 	}
 }
 
-func statusLabel(status reconcile.Status) string {
+func statusDisplay(
+	status reconcile.Status,
+	kind runKind,
+	counts resourceCounts,
+) (string, string) {
 	switch status {
 	case reconcile.StatusPending:
-		return summaryPending
+		return emojiPending, summaryPending
 	case reconcile.StatusQueue:
-		return summaryQueued
+		return emojiPending, summaryQueued
 	case reconcile.StatusRunning:
-		return summaryRunning
+		return emojiRunning, summaryRunning
 	case reconcile.StatusWaitingApproval:
-		return summaryWaitingApproval
+		return emojiWaitingApproval, summaryWaitingApproval
 	case reconcile.StatusApproved:
-		return summaryApproved
-	case reconcile.StatusCompleted:
-		return summaryCompleted
+		return emojiApproved, summaryApproved
 	case reconcile.StatusNoChanges:
-		return summaryNoChanges
+		return emojiSuccess, summaryNoChanges
 	case reconcile.StatusFailed:
-		return summaryFailed
+		return emojiFailed, summaryFailed
 	case reconcile.StatusCancelled:
-		return summaryCancelled
+		return emojiCancelled, summaryCancelled
 	case reconcile.StatusRejected:
-		return summaryRejected
+		return emojiCancelled, summaryRejected
+	case reconcile.StatusCompleted:
+		if !counts.hasCounts {
+			return emojiSuccess, summaryCompleted
+		}
+
+		if !counts.hasChanges() {
+			return emojiSuccess, summaryNoChanges
+		}
+
+		if kind == runKindApply {
+			return emojiSuccess, summaryApplied
+		}
+
+		return emojiPlanChanges, summaryChanges
 	default:
-		return string(status)
+		return "", string(status)
 	}
 }
 
@@ -159,46 +211,73 @@ func stripANSI(raw string) string {
 	return cleaned
 }
 
-func extractPlanSummary(status reconcile.Status, cleanedOutput string) string {
+func extractPlanCounts(status reconcile.Status, cleanedOutput string) resourceCounts {
+	return extractCountsForStatus(status, planSummaryPattern, cleanedOutput)
+}
+
+func extractApplyCounts(status reconcile.Status, cleanedOutput string) resourceCounts {
+	return extractCountsForStatus(status, applySummaryPattern, cleanedOutput)
+}
+
+func extractCountsForStatus(
+	status reconcile.Status,
+	pattern *regexp.Regexp,
+	cleanedOutput string,
+) resourceCounts {
 	switch status {
-	case reconcile.StatusFailed, reconcile.StatusCancelled, reconcile.StatusRejected,
-		reconcile.StatusNoChanges, reconcile.StatusPending, reconcile.StatusQueue,
-		reconcile.StatusRunning, reconcile.StatusWaitingApproval, reconcile.StatusApproved:
-		return statusLabel(status)
+	case reconcile.StatusNoChanges:
+		return resourceCounts{hasCounts: true}
 	case reconcile.StatusCompleted:
-		if matched := planSummaryPattern.FindString(cleanedOutput); matched != "" {
-			return matched
-		}
-
-		if strings.Contains(cleanedOutput, "No changes.") {
-			return summaryNoChanges
-		}
-
-		return summaryCompleted
+		return parseResourceCounts(pattern, cleanedOutput)
+	case reconcile.StatusPending,
+		reconcile.StatusQueue,
+		reconcile.StatusRunning,
+		reconcile.StatusWaitingApproval,
+		reconcile.StatusApproved,
+		reconcile.StatusFailed,
+		reconcile.StatusCancelled,
+		reconcile.StatusRejected:
+		return resourceCounts{}
 	default:
-		return statusLabel(status)
+		return resourceCounts{}
 	}
 }
 
-func extractApplySummary(status reconcile.Status, cleanedOutput string) string {
-	switch status {
-	case reconcile.StatusFailed, reconcile.StatusCancelled, reconcile.StatusRejected,
-		reconcile.StatusNoChanges, reconcile.StatusPending, reconcile.StatusQueue,
-		reconcile.StatusRunning, reconcile.StatusWaitingApproval, reconcile.StatusApproved:
-		return statusLabel(status)
-	case reconcile.StatusCompleted:
-		if matched := applySummaryPattern.FindString(cleanedOutput); matched != "" {
-			return matched
+func parseResourceCounts(pattern *regexp.Regexp, cleanedOutput string) resourceCounts {
+	matches := pattern.FindStringSubmatch(cleanedOutput)
+	if len(matches) == resourceCountMatchLen {
+		var imported int
+
+		if matches[resourceCountImportIdx] != "" {
+			parsedImport, err := strconv.Atoi(matches[resourceCountImportIdx])
+			if err != nil {
+				return resourceCounts{}
+			}
+
+			imported = parsedImport
 		}
 
-		if strings.Contains(cleanedOutput, "No changes.") {
-			return summaryNoChanges
+		addCount, addErr := strconv.Atoi(matches[resourceCountAddIdx])
+		changeCount, changeErr := strconv.Atoi(matches[resourceCountChangeIdx])
+		destroyCount, destroyErr := strconv.Atoi(matches[resourceCountDestroyIdx])
+		if addErr != nil || changeErr != nil || destroyErr != nil {
+			return resourceCounts{}
 		}
 
-		return summaryCompleted
-	default:
-		return statusLabel(status)
+		return resourceCounts{
+			hasCounts: true,
+			imported:  imported,
+			add:       addCount,
+			change:    changeCount,
+			destroy:   destroyCount,
+		}
 	}
+
+	if strings.Contains(cleanedOutput, "No changes.") {
+		return resourceCounts{hasCounts: true}
+	}
+
+	return resourceCounts{}
 }
 
 func trimPlanOutput(cleaned string) string {
@@ -383,58 +462,34 @@ func renderEmptyPlanComment(headSHA string) string {
 func renderJobComment(
 	marker string,
 	heading string,
+	kind runKind,
 	headSHA string,
 	dashboardURL string,
 	orgID string,
 	jobs []trackedJob,
 	includeDetails bool,
 ) string {
-	var header strings.Builder
-
-	short := shortCommitSHA(headSHA)
-	fmt.Fprintf(&header, "%s\n### %s (`%s`)\n\n", marker, heading, short)
-	header.WriteString("| Workspace | Status | Run |\n")
-	header.WriteString("| --- | --- | --- |\n")
-
-	for _, job := range jobs {
-		summary := job.summary
-		if summary == "" {
-			summary = statusLabel(job.status)
-		}
-
-		runLink := formatRunLink(dashboardURL, orgID, job.workspaceID, job.jobID)
-		fmt.Fprintf(&header, "| `%s` | %s | %s |\n", job.workspaceName, summary, runLink)
-	}
-
+	header := buildJobCommentHeader(marker, heading, kind, headSHA, dashboardURL, orgID, jobs)
 	if !includeDetails || len(jobs) == 0 {
-		return header.String()
+		return header
 	}
 
-	remaining := maxCommentBytes - header.Len()
+	remaining := maxCommentBytes - len(header)
 	perJobBudget := remaining / len(jobs)
 
 	var body strings.Builder
 
-	body.WriteString(header.String())
+	body.WriteString(header)
 
 	for _, job := range jobs {
-		summary := job.summary
-		if summary == "" {
-			summary = statusLabel(job.status)
-		}
-
 		output := strings.TrimSpace(job.output)
 		if output == "" {
 			output = emptyOutputMessage
 		}
 
 		fence := safeCodeFence(output)
-		prefix := fmt.Sprintf(
-			"\n<details>\n<summary><code>%s</code>: %s</summary>\n\n%stext\n",
-			job.workspaceName,
-			summary,
-			fence,
-		)
+		summaryLine := formatDetailsSummary(job, kind)
+		prefix := fmt.Sprintf("\n<details>\n%s\n\n%stext\n", summaryLine, fence)
 		suffix := fmt.Sprintf("\n%s\n\n</details>\n", fence)
 		budget := perJobBudget - len(prefix) - len(suffix)
 		output = truncateOutput(output, budget)
@@ -450,6 +505,111 @@ func renderJobComment(
 	}
 
 	return result
+}
+
+func buildJobCommentHeader(
+	marker string,
+	heading string,
+	kind runKind,
+	headSHA string,
+	dashboardURL string,
+	orgID string,
+	jobs []trackedJob,
+) string {
+	var header strings.Builder
+
+	short := shortCommitSHA(headSHA)
+	fmt.Fprintf(&header, "%s\n### %s (`%s`)\n\n", marker, heading, short)
+	header.WriteString("| Workspace | Status | Changes | Run |\n")
+	header.WriteString("| --- | --- | --- | --- |\n")
+
+	for _, job := range jobs {
+		emoji, label := statusDisplay(job.status, kind, job.counts)
+		statusCell := formatStatusCell(emoji, label)
+		runLink := formatRunLink(dashboardURL, orgID, job.workspaceID, job.jobID)
+		writeTableRow(&header, job, statusCell, runLink)
+	}
+
+	return header.String()
+}
+
+func formatStatusCell(emoji, label string) string {
+	if emoji == "" {
+		return label
+	}
+
+	return emoji + " " + label
+}
+
+func formatChangesText(counts resourceCounts) string {
+	if counts.imported > 0 {
+		return fmt.Sprintf(
+			"import:%d  +%d  ~%d  -%d",
+			counts.imported,
+			counts.add,
+			counts.change,
+			counts.destroy,
+		)
+	}
+
+	return fmt.Sprintf("+%d  ~%d  -%d", counts.add, counts.change, counts.destroy)
+}
+
+func writeTableRow(
+	builder *strings.Builder,
+	job trackedJob,
+	statusCell string,
+	runLink string,
+) {
+	if !job.counts.hasCounts {
+		fmt.Fprintf(builder, "| `%s` | %s | | %s |\n", job.workspaceName, statusCell, runLink)
+
+		return
+	}
+
+	fmt.Fprintf(
+		builder,
+		"| `%s` | %s | `%s` | %s |\n",
+		job.workspaceName,
+		statusCell,
+		formatChangesText(job.counts),
+		runLink,
+	)
+}
+
+func formatDetailsSummary(job trackedJob, kind runKind) string {
+	emoji, label := statusDisplay(job.status, kind, job.counts)
+	prefix := ""
+	if emoji != "" {
+		prefix = emoji + " "
+	}
+
+	if job.status == reconcile.StatusCompleted && job.counts.hasChanges() {
+		changesSpan := fmt.Sprintf("<code>%s</code>", formatChangesText(job.counts))
+		if kind == runKindApply {
+			return fmt.Sprintf(
+				"<summary>%s<code>%s</code> (%s: %s)</summary>",
+				prefix,
+				job.workspaceName,
+				summaryApplied,
+				changesSpan,
+			)
+		}
+
+		return fmt.Sprintf(
+			"<summary>%s<code>%s</code> (%s)</summary>",
+			prefix,
+			job.workspaceName,
+			changesSpan,
+		)
+	}
+
+	return fmt.Sprintf(
+		"<summary>%s<code>%s</code> (%s)</summary>",
+		prefix,
+		job.workspaceName,
+		label,
+	)
 }
 
 func safeCodeFence(content string) string {

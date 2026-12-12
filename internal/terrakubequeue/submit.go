@@ -427,6 +427,7 @@ func (service Service) commentApplyStep(
 	pendingBody := renderJobComment(
 		applyCommentMarker,
 		applyCommentHeading,
+		runKindApply,
 		headSHA,
 		cfg.dashboardURL,
 		cfg.organization,
@@ -460,6 +461,7 @@ func (service Service) commentApplyStep(
 	finalBody := renderJobComment(
 		applyCommentMarker,
 		applyCommentHeading,
+		runKindApply,
 		headSHA,
 		cfg.dashboardURL,
 		cfg.organization,
@@ -505,7 +507,7 @@ func populateApplyJobOutputs(
 			)
 		}
 
-		jobs[index].summary = extractApplySummary(jobs[index].status, cleaned)
+		jobs[index].counts = extractApplyCounts(jobs[index].status, cleaned)
 		if fromApply {
 			jobs[index].output = trimApplyOutput(cleaned)
 		} else {

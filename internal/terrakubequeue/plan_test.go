@@ -297,20 +297,38 @@ func jobResource(job *mockTerrakubeJob) resource {
 	return rec
 }
 
+type mockGitHubComment struct {
+	ID   int64  `json:"id"`
+	Body string `json:"body"`
+}
+
+type mockGitHubCommentPayload struct {
+	Body string `json:"body"`
+}
+
+type mockGitHubPull struct {
+	Number         int     `json:"number"`
+	State          string  `json:"state"`
+	MergedAt       *string `json:"merged_at"`
+	MergeCommitSHA string  `json:"merge_commit_sha"`
+}
+
 type mockGitHubHTTP struct {
-	mu            sync.Mutex
-	comments      []githubIssueComment
-	commentBodies []string
-	nextCommentID int64
-	pullsBySHA    map[string][]githubPullRequest
-	postCount     int
-	patchCount    int
+	mu              sync.Mutex
+	comments        []mockGitHubComment
+	commentPages    map[string][]mockGitHubComment
+	commentBodies   []string
+	nextCommentID   int64
+	pullsBySHA      map[string][]mockGitHubPull
+	postCount       int
+	patchCount      int
+	listCommentsReq int
 }
 
 func newMockGitHubHTTP() *mockGitHubHTTP {
 	return &mockGitHubHTTP{
 		nextCommentID: 1000,
-		pullsBySHA:    map[string][]githubPullRequest{},
+		pullsBySHA:    map[string][]mockGitHubPull{},
 	}
 }
 
@@ -319,8 +337,7 @@ func (mock *mockGitHubHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer mock.mu.Unlock()
 
 	if r.Header.Get(authorizationHeader) != bearerPrefix+testGitHubToken ||
-		r.Header.Get(acceptHeader) != githubAcceptHeaderValue ||
-		r.Header.Get(githubAPIVersionHeader) != githubAPIVersionValue {
+		r.Header.Get("X-Github-Api-Version") != "2022-11-28" {
 		http.Error(w, "missing headers", http.StatusUnauthorized)
 
 		return
@@ -340,7 +357,7 @@ func (mock *mockGitHubHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		sha := strings.TrimSuffix(strings.TrimPrefix(subPath, "/commits/"), "/pulls")
 		pulls := mock.pullsBySHA[sha]
 		if pulls == nil {
-			pulls = []githubPullRequest{}
+			pulls = []mockGitHubPull{}
 		}
 
 		_ = json.NewEncoder(w).Encode(pulls)
@@ -350,9 +367,33 @@ func (mock *mockGitHubHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == http.MethodGet && strings.HasPrefix(subPath, "/issues/") &&
 		strings.HasSuffix(subPath, "/comments") {
+		mock.listCommentsReq++
+		if mock.commentPages != nil {
+			page := r.URL.Query().Get("page")
+			if page == "" {
+				page = "1"
+			}
+
+			if page == "1" {
+				w.Header().Set(
+					"Link",
+					`<http://`+r.Host+r.URL.Path+`?page=2&per_page=100>; rel="next"`,
+				)
+			}
+
+			comments := mock.commentPages[page]
+			if comments == nil {
+				comments = []mockGitHubComment{}
+			}
+
+			_ = json.NewEncoder(w).Encode(comments)
+
+			return
+		}
+
 		comments := mock.comments
 		if comments == nil {
-			comments = []githubIssueComment{}
+			comments = []mockGitHubComment{}
 		}
 
 		_ = json.NewEncoder(w).Encode(comments)
@@ -362,7 +403,7 @@ func (mock *mockGitHubHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == http.MethodPost && strings.HasPrefix(subPath, "/issues/") &&
 		strings.HasSuffix(subPath, "/comments") {
-		var payload githubCommentRequest
+		var payload mockGitHubCommentPayload
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 
@@ -371,7 +412,7 @@ func (mock *mockGitHubHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		mock.postCount++
 		mock.nextCommentID++
-		created := githubIssueComment{ID: mock.nextCommentID, Body: payload.Body}
+		created := mockGitHubComment{ID: mock.nextCommentID, Body: payload.Body}
 		mock.comments = append(mock.comments, created)
 		mock.commentBodies = append(mock.commentBodies, payload.Body)
 		w.WriteHeader(http.StatusCreated)
@@ -381,7 +422,7 @@ func (mock *mockGitHubHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodPatch && strings.HasPrefix(subPath, "/issues/comments/") {
-		var payload githubCommentRequest
+		var payload mockGitHubCommentPayload
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 
@@ -570,7 +611,7 @@ func TestPlanZeroAffectedWithPriorCommentCancelsSupersededAndUpdatesComment(t *t
 	defer tkServer.Close()
 
 	ghMock := newMockGitHubHTTP()
-	ghMock.comments = []githubIssueComment{
+	ghMock.comments = []mockGitHubComment{
 		{ID: 55, Body: planCommentMarker + "\nOld plan output"},
 	}
 	ghServer := httptest.NewServer(ghMock)
@@ -785,7 +826,11 @@ func TestPlanCancelsSupersededReusesMatchingUsesMergeBaseAndRendersCleanDiff(t *
 
 	for _, want := range []string{
 		planCommentMarker,
-		"| `alpha` | Plan: 1 to add, 0 to change, 0 to destroy. |",
+		"### 📋 Terrakube Plan (`" + prHead[:7] + "`)",
+		"| Workspace | Status | Changes | Run |",
+		"| --- | --- | --- | --- |",
+		"| `alpha` | 📝 Changes | `+1  ~0  -0` |",
+		"<summary>📝 <code>alpha</code> (<code>+1  ~0  -0</code>)</summary>",
 		testDashboardURL + "/organizations/" + submitTestOrgID + "/workspaces/" + submitTestAlphaWSID + "/runs/" + sub.id,
 		"<details>",
 		"OpenTofu will perform the following actions:",
@@ -881,7 +926,13 @@ func TestPlanReusesExistingActiveJobForHeadCommit(t *testing.T) {
 		)
 	}
 
-	if !strings.Contains(ghMock.comments[0].Body, "| `alpha` | No changes | Run #405 |") {
+	if !strings.Contains(
+		ghMock.comments[0].Body,
+		"| `alpha` | ✅ No changes | `+0  ~0  -0` | Run #405 |",
+	) || !strings.Contains(
+		ghMock.comments[0].Body,
+		"<summary>✅ <code>alpha</code> (No changes)</summary>",
+	) {
 		t.Fatalf("unexpected comment body:\n%s", ghMock.comments[0].Body)
 	}
 }
@@ -953,7 +1004,8 @@ func TestPlanReturnsErrorAfterUpdatingCommentOnFailureAndTruncatesHugeOutput(t *
 		t.Fatalf("comment size %d exceeds cap %d", len(body), testMaxCommentCeiling)
 	}
 
-	if !strings.Contains(body, "| `alpha` | Failed |") ||
+	if !strings.Contains(body, "| `alpha` | ❌ Failed | | Run #") ||
+		!strings.Contains(body, "<summary>❌ <code>alpha</code> (Failed)</summary>") ||
 		!strings.Contains(body, "Error: invalid attribute") ||
 		!strings.Contains(body, "output truncated") {
 		t.Fatalf("unexpected failed/truncated comment:\n%s", body[:min(len(body), 1000)])
@@ -1022,7 +1074,7 @@ func TestSubmitCommentPRPollsAppliesFallsBackToPlanAndHandlesFailure(t *testing.
 
 			mergedAt := "2026-12-12T00:00:00Z"
 			ghMock := newMockGitHubHTTP()
-			ghMock.pullsBySHA[mergedCommit] = []githubPullRequest{
+			ghMock.pullsBySHA[mergedCommit] = []mockGitHubPull{
 				{
 					Number:         76,
 					State:          "closed",
@@ -1079,8 +1131,13 @@ func TestSubmitCommentPRPollsAppliesFallsBackToPlanAndHandlesFailure(t *testing.
 
 			for _, want := range []string{
 				applyCommentMarker,
-				"| `alpha` | Apply complete! Resources: 1 added, 0 changed, 0 destroyed. |",
-				"| `beta` | No changes |",
+				"### 🚀 Terrakube Apply (`" + mergedCommit[:7] + "`)",
+				"| Workspace | Status | Changes | Run |",
+				"| --- | --- | --- | --- |",
+				"| `alpha` | ✅ Applied | `+1  ~0  -0` |",
+				"| `beta` | ✅ No changes | `+0  ~0  -0` |",
+				"<summary>✅ <code>alpha</code> (Applied: <code>+1  ~0  -0</code>)</summary>",
+				"<summary>✅ <code>beta</code> (No changes)</summary>",
 				"No changes. Infrastructure is up-to-date.",
 				testDashboardURL + "/organizations/" + submitTestOrgID + "/workspaces/" + submitTestAlphaWSID + "/runs/",
 			} {
@@ -1158,7 +1215,7 @@ func TestSubmitCommentPRPollsAppliesFallsBackToPlanAndHandlesFailure(t *testing.
 
 			mergedAt := "2026-12-12T00:00:00Z"
 			ghMock := newMockGitHubHTTP()
-			ghMock.pullsBySHA[fixture.betaEdit] = []githubPullRequest{
+			ghMock.pullsBySHA[fixture.betaEdit] = []mockGitHubPull{
 				{
 					Number:         88,
 					State:          "closed",
@@ -1192,7 +1249,11 @@ func TestSubmitCommentPRPollsAppliesFallsBackToPlanAndHandlesFailure(t *testing.
 			}
 
 			if len(ghMock.comments) != 1 ||
-				!strings.Contains(ghMock.comments[0].Body, "| `beta` | Failed |") ||
+				!strings.Contains(ghMock.comments[0].Body, "| `beta` | ❌ Failed | | Run #") ||
+				!strings.Contains(
+					ghMock.comments[0].Body,
+					"<summary>❌ <code>beta</code> (Failed)</summary>",
+				) ||
 				!strings.Contains(
 					ghMock.comments[0].Body,
 					"Error: provider rejected resource creation",
@@ -1201,4 +1262,195 @@ func TestSubmitCommentPRPollsAppliesFallsBackToPlanAndHandlesFailure(t *testing.
 			}
 		},
 	)
+}
+
+func TestRenderJobCommentFormattingAndCounts(t *testing.T) {
+	t.Run(
+		"plan with imports formats single Changes cell and summary",
+		func(t *testing.T) {
+			planOutput := "Plan: 72 to import, 1 to add, 2 to change, 3 to destroy.\n"
+			jobs := []trackedJob{
+				{
+					workspaceName: "app-prod",
+					workspaceID:   submitTestAlphaWSID,
+					jobID:         "41",
+					status:        reconcile.StatusCompleted,
+					counts:        extractPlanCounts(reconcile.StatusCompleted, planOutput),
+					output:        planOutput,
+				},
+				{
+					workspaceName: "shared-dns",
+					workspaceID:   submitTestBetaWSID,
+					jobID:         "42",
+					status:        reconcile.StatusNoChanges,
+					counts:        extractPlanCounts(reconcile.StatusNoChanges, "No changes."),
+					output:        "No changes.",
+				},
+			}
+
+			rendered := renderJobComment(
+				planCommentMarker,
+				planCommentHeading,
+				runKindPlan,
+				"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+				testDashboardURL,
+				submitTestOrgID,
+				jobs,
+				true,
+			)
+
+			for _, want := range []string{
+				"### 📋 Terrakube Plan (`a1b2c3d`)",
+				"| Workspace | Status | Changes | Run |",
+				"| --- | --- | --- | --- |",
+				"| `app-prod` | 📝 Changes | `import:72  +1  ~2  -3` | [Run #41]",
+				"| `shared-dns` | ✅ No changes | `+0  ~0  -0` | [Run #42]",
+				"<summary>📝 <code>app-prod</code> (<code>import:72  +1  ~2  -3</code>)</summary>",
+				"<summary>✅ <code>shared-dns</code> (No changes)</summary>",
+			} {
+				if !strings.Contains(rendered, want) {
+					t.Fatalf("rendered plan with imports missing %q:\n%s", want, rendered)
+				}
+			}
+		},
+	)
+
+	t.Run(
+		"apply with imports and all status emojis without dashes",
+		func(t *testing.T) {
+			applyOutput := "Apply complete! Resources: 72 imported, 1 added, 1 changed, 0 destroyed.\n"
+			jobs := []trackedJob{
+				{
+					workspaceName: "imported-ws",
+					workspaceID:   submitTestAlphaWSID,
+					jobID:         "51",
+					status:        reconcile.StatusCompleted,
+					counts:        extractApplyCounts(reconcile.StatusCompleted, applyOutput),
+					output:        applyOutput,
+				},
+				{
+					workspaceName: "pending-ws",
+					workspaceID:   submitTestBetaWSID,
+					jobID:         "52",
+					status:        reconcile.StatusPending,
+				},
+				{
+					workspaceName: "queued-ws",
+					workspaceID:   submitTestBetaWSID,
+					jobID:         "53",
+					status:        reconcile.StatusQueue,
+				},
+				{
+					workspaceName: "running-ws",
+					workspaceID:   submitTestBetaWSID,
+					jobID:         "54",
+					status:        reconcile.StatusRunning,
+				},
+				{
+					workspaceName: "waiting-ws",
+					workspaceID:   submitTestBetaWSID,
+					jobID:         "55",
+					status:        reconcile.StatusWaitingApproval,
+				},
+				{
+					workspaceName: "approved-ws",
+					workspaceID:   submitTestBetaWSID,
+					jobID:         "56",
+					status:        reconcile.StatusApproved,
+				},
+				{
+					workspaceName: "completed-ws",
+					workspaceID:   submitTestBetaWSID,
+					jobID:         "57",
+					status:        reconcile.StatusCompleted,
+				},
+				{
+					workspaceName: "cancelled-ws",
+					workspaceID:   submitTestBetaWSID,
+					jobID:         "58",
+					status:        reconcile.StatusCancelled,
+				},
+				{
+					workspaceName: "rejected-ws",
+					workspaceID:   submitTestBetaWSID,
+					jobID:         "59",
+					status:        reconcile.StatusRejected,
+				},
+			}
+
+			rendered := renderJobComment(
+				applyCommentMarker,
+				applyCommentHeading,
+				runKindApply,
+				"e4f5a6b7c8d9e4f5a6b7c8d9e4f5a6b7c8d9e4f5",
+				"",
+				submitTestOrgID,
+				jobs,
+				true,
+			)
+
+			for _, want := range []string{
+				"### 🚀 Terrakube Apply (`e4f5a6b`)",
+				"| `imported-ws` | ✅ Applied | `import:72  +1  ~1  -0` | Run #51 |",
+				"| `pending-ws` | ⏳ Pending | | Run #52 |",
+				"| `queued-ws` | ⏳ Queued | | Run #53 |",
+				"| `running-ws` | 🔄 Running | | Run #54 |",
+				"| `waiting-ws` | ⏸️ Waiting for approval | | Run #55 |",
+				"| `approved-ws` | 👍 Approved | | Run #56 |",
+				"| `completed-ws` | ✅ Completed | | Run #57 |",
+				"| `cancelled-ws` | 🚫 Cancelled | | Run #58 |",
+				"| `rejected-ws` | 🚫 Rejected | | Run #59 |",
+				"<summary>✅ <code>imported-ws</code> (Applied: <code>import:72  +1  ~1  -0</code>)</summary>",
+				"<summary>✅ <code>completed-ws</code> (Completed)</summary>",
+				"<summary>🚫 <code>cancelled-ws</code> (Cancelled)</summary>",
+			} {
+				if !strings.Contains(rendered, want) {
+					t.Fatalf("rendered apply statuses missing %q:\n%s", want, rendered)
+				}
+			}
+
+			for _, dash := range []string{"—", "–"} {
+				if strings.Contains(rendered, dash) {
+					t.Fatalf(
+						"rendered comment unexpectedly contains typographic dash %q:\n%s",
+						dash,
+						rendered,
+					)
+				}
+			}
+		},
+	)
+}
+
+func TestGitHubStickyCommentPagination(t *testing.T) {
+	ghMock := newMockGitHubHTTP()
+	ghMock.commentPages = map[string][]mockGitHubComment{
+		"1": {{ID: 10, Body: "unrelated comment"}},
+		"2": {{ID: 20, Body: planCommentMarker + "\nsecond page comment"}},
+	}
+	ghServer := httptest.NewServer(ghMock)
+	defer ghServer.Close()
+
+	env := map[string]string{
+		githubAuthEnv:   testGitHubToken,
+		githubAPIURLEnv: ghServer.URL,
+	}
+
+	client, err := newGitHubClient(
+		func(key string) string { return env[key] },
+		submitTestRepoName,
+		ghServer.Client(),
+	)
+	if err != nil {
+		t.Fatalf("newGitHubClient: %v", err)
+	}
+
+	commentID, found, err := client.findStickyComment(t.Context(), testPRNumber, planCommentMarker)
+	if err != nil || !found || commentID != 20 {
+		t.Fatalf("findStickyComment = (%d, %v, %v), want (20, true, nil)", commentID, found, err)
+	}
+
+	if ghMock.listCommentsReq != 2 {
+		t.Fatalf("expected 2 paginated requests, got %d", ghMock.listCommentsReq)
+	}
 }

@@ -527,6 +527,7 @@ func (service Service) publishAndFinishPRPlans(
 	pendingBody := renderJobComment(
 		planCommentMarker,
 		planCommentHeading,
+		runKindPlan,
 		headSHA,
 		cfg.dashboardURL,
 		cfg.organization,
@@ -570,13 +571,14 @@ func (service Service) publishAndFinishPRPlans(
 			)
 		}
 
-		jobs[index].summary = extractPlanSummary(jobs[index].status, cleaned)
+		jobs[index].counts = extractPlanCounts(jobs[index].status, cleaned)
 		jobs[index].output = trimPlanOutput(cleaned)
 	}
 
 	finalBody := renderJobComment(
 		planCommentMarker,
 		planCommentHeading,
+		runKindPlan,
 		headSHA,
 		cfg.dashboardURL,
 		cfg.organization,
