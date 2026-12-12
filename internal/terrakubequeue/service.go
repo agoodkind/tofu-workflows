@@ -22,6 +22,12 @@ const (
 	organizationIDEnv       = "TERRAKUBE_ORGANIZATION_ID"
 	workspaceIDEnv          = "TERRAKUBE_WORKSPACE_ID"
 	templateIDEnv           = "TERRAKUBE_TEMPLATE_ID"
+	planTemplateIDEnv       = "TERRAKUBE_PLAN_TEMPLATE_ID"
+	dashboardURLEnv         = "TERRAKUBE_DASHBOARD_URL"
+	commentPREnv            = "TERRAKUBE_COMMENT_PR"
+	githubAuthEnv           = "GITHUB_TOKEN"
+	ghAuthEnv               = "GH_TOKEN"
+	githubAPIURLEnv         = "GITHUB_API_URL"
 )
 
 var (

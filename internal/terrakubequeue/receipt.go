@@ -8,8 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
@@ -38,8 +36,7 @@ type deploymentReceipt struct {
 }
 
 func (client apiClient) VerifyFailedPlan(ctx context.Context, job reconcile.Job) error {
-	number, err := strconv.ParseUint(job.ID, 10, 64)
-	if err != nil || number == 0 || strconv.FormatUint(number, 10) != job.ID {
+	if !validJobID(job.ID) {
 		return errUnexpectedJob
 	}
 
@@ -65,13 +62,15 @@ func (client apiClient) VerifyFailedPlan(ctx context.Context, job reconcile.Job)
 		return reconcile.ErrReconcileApply
 	}
 
-	endpoint, err := url.Parse(client.BaseURL)
+	endpoint, err := apiOriginEndpoint(
+		client.BaseURL,
+		fmt.Sprintf(stepOutputPathFormat, client.Organization, job.ID, step.ID),
+	)
 	if err != nil {
 		return fmt.Errorf("parse job log origin: %w", err)
 	}
 
-	endpoint.Path = fmt.Sprintf(stepOutputPathFormat, client.Organization, job.ID, step.ID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return fmt.Errorf("prepare job log request: %w", err)
 	}

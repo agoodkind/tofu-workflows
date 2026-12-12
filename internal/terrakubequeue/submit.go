@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 	git "github.com/go-git/go-git/v5"
@@ -15,11 +17,42 @@ import (
 var (
 	errCommitOutsideMain = errors.New("commit is outside main first-parent history")
 	errRootCommit        = errors.New("cannot compute parent diff for a root commit")
+	errInvalidCommentPR  = errors.New(commentPREnv + " must be a boolean")
 	errSubmitRepository  = errors.New(
 		promotionRepositoryEnv + " or " + githubRepositoryEnv +
 			" must be a GitHub owner/repository name",
 	)
 )
+
+type commentPRContextKey struct{}
+
+// WithCommentPR sets a context override for TERRAKUBE_COMMENT_PR on Submit.
+//
+// Passing enabled=true makes Submit wait for submitted apply jobs and update a
+// sticky comment on each commit's merged pull request. Passing enabled=false
+// disables pull request commenting even when TERRAKUBE_COMMENT_PR=true.
+//
+// Example: enable post-merge apply comments for one Submit invocation.
+//
+//	ctx := terrakubequeue.WithCommentPR(ctx, true)
+//	err := service.Submit(ctx, "./configs", baseSHA, headSHA)
+//	fmt.Println(err) // <nil> after polling and commenting on the merged PR
+func WithCommentPR(ctx context.Context, enabled bool) context.Context {
+	return context.WithValue(ctx, commentPRContextKey{}, enabled)
+}
+
+// CommentPR reports whether WithCommentPR set an explicit comment-pr override
+// on ctx.
+//
+// Example: inspect whether a caller passed an explicit --comment-pr flag.
+//
+//	enabled, overridden := terrakubequeue.CommentPR(terrakubequeue.WithCommentPR(ctx, false))
+//	fmt.Println(enabled, overridden) // false true
+func CommentPR(ctx context.Context) (bool, bool) {
+	value, ok := ctx.Value(commentPRContextKey{}).(bool)
+
+	return value, ok
+}
 
 type commitStep struct {
 	base string
@@ -30,6 +63,8 @@ type submitConfig struct {
 	baseURL        string
 	organization   string
 	template       string
+	dashboardURL   string
+	repository     string
 	expectedOrigin string
 }
 
@@ -68,6 +103,11 @@ func (service Service) Submit(ctx context.Context, checkout, base, head string) 
 		return err
 	}
 
+	commentPR, err := service.shouldCommentPR(ctx)
+	if err != nil {
+		return err
+	}
+
 	targets := enabledDirectTargets(loaded.targets)
 	if len(targets) == 0 {
 		return nil
@@ -94,12 +134,33 @@ func (service Service) Submit(ctx context.Context, checkout, base, head string) 
 			targets,
 			verified,
 			step,
+			commentPR,
 		); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+func (service Service) shouldCommentPR(ctx context.Context) (bool, error) {
+	if override, ok := CommentPR(ctx); ok {
+		return override, nil
+	}
+
+	raw := strings.TrimSpace(service.deps.Environment(commentPREnv))
+	if raw == "" {
+		return false, nil
+	}
+
+	enabled, err := strconv.ParseBool(raw)
+	if err != nil {
+		slog.ErrorContext(ctx, "parse comment-pr setting", "value", raw, "err", err)
+
+		return false, fmt.Errorf("%w: %q", errInvalidCommentPR, raw)
+	}
+
+	return enabled, nil
 }
 
 func (service Service) readSubmitConfig(fallback *TerrakubeConfig) (submitConfig, error) {
@@ -109,18 +170,27 @@ func (service Service) readSubmitConfig(fallback *TerrakubeConfig) (submitConfig
 		return submitConfig{}, errSubmitRepository
 	}
 
-	var fallbackAPIURL, fallbackOrgID, fallbackTemplateID string
+	var fallbackAPIURL, fallbackOrgID, fallbackTemplateID, fallbackDashboardURL string
 	if fallback != nil {
 		fallbackAPIURL = fallback.APIURL
 		fallbackOrgID = fallback.OrganizationID
 		fallbackTemplateID = fallback.TemplateID
+		fallbackDashboardURL = fallback.DashboardURL
 	}
 
 	cfg := submitConfig{
-		baseURL:        resolveSetting(env(apiURLEnv), fallbackAPIURL),
-		organization:   resolveSetting(env(organizationIDEnv), fallbackOrgID),
-		template:       resolveSetting(env(templateIDEnv), fallbackTemplateID),
+		baseURL:      resolveSetting(env(apiURLEnv), fallbackAPIURL),
+		organization: resolveSetting(env(organizationIDEnv), fallbackOrgID),
+		template:     resolveSetting(env(templateIDEnv), fallbackTemplateID),
+		dashboardURL: strings.TrimSpace(
+			resolveSetting(env(dashboardURLEnv), fallbackDashboardURL),
+		),
+		repository:     repository,
 		expectedOrigin: githubHTTPSOrigin + repository,
+	}
+
+	if cfg.dashboardURL != "" && !validHTTPURL(cfg.dashboardURL) {
+		return submitConfig{}, errDashboardURL
 	}
 
 	probe := apiClient{
@@ -166,7 +236,10 @@ func (service Service) submitStep(
 	targets []Target,
 	verified map[string]bool,
 	step commitStep,
+	commentPR bool,
 ) error {
+	var jobs []trackedJob
+
 	for _, entry := range targets {
 		source := gitSource{Directory: checkout, Root: entry.Root, Shared: entry.Shared}
 		affected, err := source.affectedInRepository(ctx, repo, step.base, step.head)
@@ -178,12 +251,19 @@ func (service Service) submitStep(
 			continue
 		}
 
-		if err := service.submitWorkspaceCommit(ctx, cfg, entry, verified, step.head); err != nil {
+		job, err := service.submitWorkspaceCommit(ctx, cfg, entry, verified, step.head)
+		if err != nil {
 			return err
 		}
+
+		jobs = append(jobs, job)
 	}
 
-	return nil
+	if !commentPR || len(jobs) == 0 {
+		return nil
+	}
+
+	return service.commentApplyStep(ctx, cfg, step.head, jobs)
 }
 
 func (service Service) submitWorkspaceCommit(
@@ -192,7 +272,7 @@ func (service Service) submitWorkspaceCommit(
 	entry Target,
 	verified map[string]bool,
 	sha string,
-) error {
+) (trackedJob, error) {
 	api := apiClient{
 		BaseURL:      cfg.baseURL,
 		Organization: cfg.organization,
@@ -202,24 +282,11 @@ func (service Service) submitWorkspaceCommit(
 		Client:       service.deps.HTTPClient,
 	}
 	if err := api.validate(); err != nil {
-		return err
+		return trackedJob{}, err
 	}
 
-	if !verified[entry.WorkspaceID] {
-		if err := api.verifyDirectWorkspace(ctx, cfg.expectedOrigin); err != nil {
-			slog.ErrorContext(
-				ctx,
-				"verify direct Terrakube workspace",
-				"workspace",
-				entry.Name,
-				"err",
-				err,
-			)
-
-			return fmt.Errorf("verify workspace %s: %w", entry.Name, err)
-		}
-
-		verified[entry.WorkspaceID] = true
+	if err := ensureDirectWorkspaceVerified(ctx, api, cfg, entry, verified); err != nil {
+		return trackedJob{}, err
 	}
 
 	existing, err := api.Lookup(ctx, sha)
@@ -235,7 +302,7 @@ func (service Service) submitWorkspaceCommit(
 			err,
 		)
 
-		return fmt.Errorf("lookup job for %s at %s: %w", entry.Name, sha, err)
+		return trackedJob{}, fmt.Errorf("lookup job for %s at %s: %w", entry.Name, sha, err)
 	}
 
 	if len(existing) > 0 {
@@ -250,7 +317,12 @@ func (service Service) submitWorkspaceCommit(
 			existing[0].ID,
 		)
 
-		return nil
+		return trackedJob{
+			workspaceName: entry.Name,
+			workspaceID:   entry.WorkspaceID,
+			jobID:         existing[0].ID,
+			status:        existing[0].Status,
+		}, nil
 	}
 
 	jobID, err := api.SubmitCommit(ctx, sha)
@@ -266,7 +338,7 @@ func (service Service) submitWorkspaceCommit(
 			err,
 		)
 
-		return fmt.Errorf("submit job for %s at %s: %w", entry.Name, sha, err)
+		return trackedJob{}, fmt.Errorf("submit job for %s at %s: %w", entry.Name, sha, err)
 	}
 
 	slog.InfoContext(
@@ -279,6 +351,169 @@ func (service Service) submitWorkspaceCommit(
 		"job",
 		jobID,
 	)
+
+	return trackedJob{
+		workspaceName: entry.Name,
+		workspaceID:   entry.WorkspaceID,
+		jobID:         jobID,
+		status:        reconcile.StatusPending,
+	}, nil
+}
+
+func ensureDirectWorkspaceVerified(
+	ctx context.Context,
+	api apiClient,
+	cfg submitConfig,
+	entry Target,
+	verified map[string]bool,
+) error {
+	if verified[entry.WorkspaceID] {
+		return nil
+	}
+
+	if err := api.verifyDirectWorkspace(ctx, cfg.expectedOrigin, cfg.template); err != nil {
+		slog.ErrorContext(
+			ctx,
+			"verify direct Terrakube workspace",
+			"workspace",
+			entry.Name,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("verify workspace %s: %w", entry.Name, err)
+	}
+
+	verified[entry.WorkspaceID] = true
+
+	return nil
+}
+
+func (service Service) commentApplyStep(
+	ctx context.Context,
+	cfg submitConfig,
+	headSHA string,
+	jobs []trackedJob,
+) error {
+	github, err := newGitHubClient(
+		service.deps.Environment,
+		cfg.repository,
+		service.deps.HTTPClient,
+	)
+	if err != nil {
+		return err
+	}
+
+	prNumber, found, err := github.findMergedPR(ctx, headSHA)
+	if err != nil {
+		slog.ErrorContext(ctx, "lookup merged pull request", "commit", headSHA, "err", err)
+
+		return fmt.Errorf("lookup merged pull request for %s: %w", headSHA, err)
+	}
+
+	if !found {
+		slog.InfoContext(ctx, "no merged pull request found for commit", "commit", headSHA)
+
+		return nil
+	}
+
+	commentID, _, err := github.findStickyComment(ctx, prNumber, applyCommentMarker)
+	if err != nil {
+		slog.ErrorContext(ctx, "find existing apply comment", "pr", prNumber, "err", err)
+
+		return fmt.Errorf("find existing apply comment on PR #%d: %w", prNumber, err)
+	}
+
+	pendingBody := renderJobComment(
+		applyCommentMarker,
+		applyCommentHeading,
+		runKindApply,
+		headSHA,
+		cfg.dashboardURL,
+		cfg.organization,
+		jobs,
+		false,
+	)
+
+	commentID, err = github.upsertStickyComment(ctx, prNumber, commentID, pendingBody)
+	if err != nil {
+		slog.ErrorContext(ctx, "post queued apply comment", "pr", prNumber, "err", err)
+
+		return fmt.Errorf("post queued apply comment on PR #%d: %w", prNumber, err)
+	}
+
+	baseClient := apiClient{
+		BaseURL:      cfg.baseURL,
+		Organization: cfg.organization,
+		Template:     cfg.template,
+		Audience:     deploymentAudience,
+		Token:        service.deps.Token,
+		Client:       service.deps.HTTPClient,
+	}
+	if err := service.pollTrackedJobs(ctx, baseClient, jobs); err != nil {
+		return err
+	}
+
+	if err := populateApplyJobOutputs(ctx, baseClient, jobs); err != nil {
+		return err
+	}
+
+	finalBody := renderJobComment(
+		applyCommentMarker,
+		applyCommentHeading,
+		runKindApply,
+		headSHA,
+		cfg.dashboardURL,
+		cfg.organization,
+		jobs,
+		true,
+	)
+	if _, err := github.upsertStickyComment(ctx, prNumber, commentID, finalBody); err != nil {
+		slog.ErrorContext(ctx, "update final apply comment", "pr", prNumber, "err", err)
+
+		return fmt.Errorf("update final apply comment on PR #%d: %w", prNumber, err)
+	}
+
+	return failedJobsError(ctx, jobs)
+}
+
+func populateApplyJobOutputs(
+	ctx context.Context,
+	baseClient apiClient,
+	jobs []trackedJob,
+) error {
+	for index := range jobs {
+		client := baseClient
+		client.Workspace = jobs[index].workspaceID
+
+		cleaned, fromApply, err := fetchApplyStepOutput(ctx, client, jobs[index].jobID)
+		if err != nil {
+			slog.ErrorContext(
+				ctx,
+				"fetch apply output",
+				"workspace",
+				jobs[index].workspaceName,
+				"job",
+				jobs[index].jobID,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf(
+				"fetch apply output for %s (job %s): %w",
+				jobs[index].workspaceName,
+				jobs[index].jobID,
+				err,
+			)
+		}
+
+		jobs[index].counts = extractApplyCounts(jobs[index].status, cleaned)
+		if fromApply {
+			jobs[index].output = trimApplyOutput(cleaned)
+		} else {
+			jobs[index].output = trimPlanOutput(cleaned)
+		}
+	}
 
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue"
@@ -25,6 +26,9 @@ const (
 	affectedUsage           = affectedCommandName + " <checkout> <root> <base> <head>"
 	submitCommandName       = "submit"
 	submitUsage             = submitCommandName + " [<checkout> <base> <head>]"
+	planCommandName         = "plan"
+	planUsage               = planCommandName + " [<checkout> <base> <head> <branch> <pr-number>]"
+	commentPRFlagName       = "comment-pr"
 	reservedHelpCommandName = "_help"
 	matrixDeployMode        = "deploy"
 	matrixPreviewMode       = "preview"
@@ -32,6 +36,7 @@ const (
 	matrixArgCount          = 2
 	affectedArgCount        = 4
 	submitArgCount          = 3
+	planArgCount            = 5
 	checkoutPathEnv         = "TERRAKUBE_CHECKOUT_PATH"
 	targetCommitEnv         = "TERRAKUBE_TARGET_COMMIT"
 	githubWorkspaceEnv      = "GITHUB_WORKSPACE"
@@ -41,6 +46,7 @@ const (
 	currentDirectoryPath    = "."
 	pushEventName           = "push"
 	workflowDispatchEvent   = "workflow_dispatch"
+	pullRequestEventName    = "pull_request"
 	zeroCommitSHA           = "0000000000000000000000000000000000000000"
 )
 
@@ -51,15 +57,23 @@ var (
 	errSubmitArgs = errors.New(
 		"submit accepts either 0 arguments or <checkout> <base> <head>",
 	)
-	errCheckoutPath = errors.New(
+	errPlanArgs = errors.New(
+		"plan accepts either 0 arguments or <checkout> <base> <head> <branch> <pr-number>",
+	)
+	errInvalidPRNumber = errors.New("pull request number must be a positive integer")
+	errCheckoutPath    = errors.New(
 		"set " + githubWorkspaceEnv + " or an absolute " + checkoutPathEnv,
 	)
 	errUnsupportedEvent = errors.New("unsupported " + githubEventNameEnv)
 	errMissingEventPath = errors.New(
-		githubEventPathEnv + " is required for " + pushEventName + " events",
+		githubEventPathEnv + " is required for " + pushEventName + " and " +
+			pullRequestEventName + " events",
 	)
 	errMissingCommit = errors.New(
 		"could not determine commit SHA from GitHub Actions environment",
+	)
+	errMissingPullRequest = errors.New(
+		"pull_request payload must include number, base.sha, head.sha, and head.ref",
 	)
 )
 
@@ -69,6 +83,16 @@ type githubEventPayload struct {
 	Inputs struct {
 		Commit string `json:"commit"`
 	} `json:"inputs"`
+	PullRequest struct {
+		Number int `json:"number"`
+		Base   struct {
+			SHA string `json:"sha"`
+		} `json:"base"`
+		Head struct {
+			SHA string `json:"sha"`
+			Ref string `json:"ref"`
+		} `json:"head"`
+	} `json:"pull_request"`
 }
 
 // Operations defines the queue operations available through the command line.
@@ -81,17 +105,19 @@ type Operations interface {
 	) ([]terrakubequeue.Target, error)
 	Affected(ctx context.Context, checkout, root, base, head string) (bool, error)
 	Submit(ctx context.Context, checkout, base, head string) error
+	Plan(ctx context.Context, request terrakubequeue.PlanRequest) error
 }
 
 // New constructs the Terrakube deployment queue noun command.
 //
 // Explicit verb subcommands handle deployment, matrix listing, change
-// detection, and commit submission:
+// detection, commit submission, and pull request planning:
 //
 //   - deploy advances one enrolled target in merge order.
 //   - matrix prints deployment targets as JSON.
 //   - affected checks whether a commit range changes a target.
 //   - submit queues commit jobs from explicit arguments or CI metadata.
+//   - plan runs pull request plan-only jobs and updates the PR comment.
 //
 // Example: with GITHUB_WORKSPACE="/work/configs",
 // GITHUB_EVENT_NAME="workflow_dispatch", and
@@ -126,6 +152,7 @@ func New(operations Operations) *cobra.Command {
 		matrixCommand(operations),
 		affectedCommand(operations),
 		submitCommand(operations),
+		planCommand(operations),
 	)
 
 	return root
@@ -219,7 +246,9 @@ func affectedCommand(operations Operations) *cobra.Command {
 }
 
 func submitCommand(operations Operations) *cobra.Command {
-	return &cobra.Command{
+	var commentPR bool
+
+	cmd := &cobra.Command{
 		Use:                   submitUsage,
 		Short:                 "Queue Terrakube jobs with commit IDs in merge order",
 		Args:                  validateSubmitArgs,
@@ -232,9 +261,14 @@ func submitCommand(operations Operations) *cobra.Command {
 				return err
 			}
 
-			if err := operations.Submit(cmd.Context(), checkout, base, head); err != nil {
+			ctx := cmd.Context()
+			if cmd.Flags().Changed(commentPRFlagName) {
+				ctx = terrakubequeue.WithCommentPR(ctx, commentPR)
+			}
+
+			if err := operations.Submit(ctx, checkout, base, head); err != nil {
 				slog.ErrorContext(
-					cmd.Context(),
+					ctx,
 					"submit Terrakube jobs",
 					"base",
 					base,
@@ -250,6 +284,135 @@ func submitCommand(operations Operations) *cobra.Command {
 			return nil
 		},
 	}
+
+	cmd.Flags().BoolVar(
+		&commentPR,
+		commentPRFlagName,
+		false,
+		"Wait for submitted apply jobs and post results on merged pull requests",
+	)
+
+	return cmd
+}
+
+func planCommand(operations Operations) *cobra.Command {
+	return &cobra.Command{
+		Use:                   planUsage,
+		Short:                 "Run Terrakube plan-only jobs for pull requests and post comments",
+		Args:                  validatePlanArgs,
+		DisableFlagsInUseLine: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			request, err := resolvePlanInputs(cmd.Context(), args)
+			if err != nil {
+				slog.ErrorContext(cmd.Context(), "resolve plan inputs", "err", err)
+
+				return err
+			}
+
+			if err := operations.Plan(cmd.Context(), request); err != nil {
+				slog.ErrorContext(
+					cmd.Context(),
+					"plan Terrakube workspaces",
+					"pr",
+					request.PRNumber,
+					"head",
+					request.Head,
+					"err",
+					err,
+				)
+
+				return fmt.Errorf("plan PR #%d at %s: %w", request.PRNumber, request.Head, err)
+			}
+
+			return nil
+		},
+	}
+}
+
+func validatePlanArgs(_ *cobra.Command, args []string) error {
+	if len(args) != 0 && len(args) != planArgCount {
+		return errPlanArgs
+	}
+
+	return nil
+}
+
+func resolvePlanInputs(
+	ctx context.Context,
+	args []string,
+) (terrakubequeue.PlanRequest, error) {
+	if len(args) == planArgCount {
+		prNumber, err := strconv.Atoi(args[4])
+		if err != nil || prNumber <= 0 {
+			return terrakubequeue.PlanRequest{}, errInvalidPRNumber
+		}
+
+		return terrakubequeue.PlanRequest{
+			Checkout: args[0],
+			Base:     args[1],
+			Head:     args[2],
+			Branch:   args[3],
+			PRNumber: prNumber,
+		}, nil
+	}
+
+	checkout, err := resolveCheckoutDir(os.Getenv)
+	if err != nil {
+		return terrakubequeue.PlanRequest{}, err
+	}
+
+	request, err := resolvePullRequestEvent(ctx, os.Getenv)
+	if err != nil {
+		return terrakubequeue.PlanRequest{}, err
+	}
+
+	request.Checkout = checkout
+
+	return request, nil
+}
+
+func resolvePullRequestEvent(
+	ctx context.Context,
+	getenv func(string) string,
+) (terrakubequeue.PlanRequest, error) {
+	eventName := strings.TrimSpace(getenv(githubEventNameEnv))
+	if eventName != pullRequestEventName {
+		slog.ErrorContext(
+			ctx,
+			"unsupported GitHub Actions event for plan",
+			"event",
+			eventName,
+			"err",
+			errUnsupportedEvent,
+		)
+
+		return terrakubequeue.PlanRequest{}, fmt.Errorf("%w: %q", errUnsupportedEvent, eventName)
+	}
+
+	eventPath := strings.TrimSpace(getenv(githubEventPathEnv))
+	if eventPath == "" {
+		return terrakubequeue.PlanRequest{}, errMissingEventPath
+	}
+
+	payload, err := readGitHubEvent(ctx, eventPath)
+	if err != nil {
+		return terrakubequeue.PlanRequest{}, err
+	}
+
+	pullRequest := payload.PullRequest
+	base := strings.TrimSpace(pullRequest.Base.SHA)
+	head := strings.TrimSpace(pullRequest.Head.SHA)
+	branch := strings.TrimSpace(pullRequest.Head.Ref)
+	if pullRequest.Number <= 0 || base == "" || head == "" || branch == "" {
+		return terrakubequeue.PlanRequest{}, errMissingPullRequest
+	}
+
+	return terrakubequeue.PlanRequest{
+		Base:     base,
+		Head:     head,
+		Branch:   branch,
+		PRNumber: pullRequest.Number,
+	}, nil
 }
 
 func validateSubmitArgs(_ *cobra.Command, args []string) error {
