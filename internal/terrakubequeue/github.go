@@ -16,13 +16,22 @@ const (
 	githubCommentsPerPage = 100
 	githubMaxCommentPages = 100
 	githubClosedState     = "closed"
+	githubOpenState       = "open"
+	githubHeadSeparator   = ":"
+	gitHeadsPrefix        = "heads/"
+	gitRefsHeadsPrefix    = "refs/heads/"
 )
 
 var (
 	errMissingGitHubToken = errors.New(
-		githubAuthEnv + " is required to read or post pull request comments",
+		githubAuthEnv + " is required for GitHub API requests",
 	)
-	errInvalidGitHubAPIURL = errors.New(githubAPIURLEnv + " must be an HTTP or HTTPS URL")
+	errInvalidGitHubAPIURL       = errors.New(githubAPIURLEnv + " must be an HTTP or HTTPS URL")
+	errReleaseManifestNotFile    = errors.New("release manifest path is not a regular file")
+	errReleaseManifestMissingSHA = errors.New(
+		"release manifest response did not include a blob SHA",
+	)
+	errMissingRefSHA = errors.New("branch reference did not include an object SHA")
 )
 
 type githubClient struct {
@@ -211,4 +220,276 @@ func (client githubClient) upsertStickyComment(
 	}
 
 	return created.GetID(), nil
+}
+
+func (client githubClient) getFileContent(
+	ctx context.Context,
+	filePath string,
+	ref string,
+) (string, string, bool, error) {
+	fileContent, _, resp, err := client.api.Repositories.GetContents(
+		ctx,
+		client.owner,
+		client.repo,
+		filePath,
+		&github.RepositoryContentGetOptions{Ref: ref},
+	)
+	if err != nil {
+		if isGitHubStatus(err, resp, http.StatusNotFound) {
+			return "", "", false, nil
+		}
+
+		slog.ErrorContext(ctx, "read repository file", "path", filePath, "ref", ref, "err", err)
+
+		return "", "", false, fmt.Errorf("read %s on %s: %w", filePath, ref, err)
+	}
+
+	if fileContent == nil {
+		return "", "", false, fmt.Errorf("%w: %s on %s", errReleaseManifestNotFile, filePath, ref)
+	}
+
+	decoded, err := fileContent.GetContent()
+	if err != nil {
+		slog.ErrorContext(ctx, "decode repository file", "path", filePath, "ref", ref, "err", err)
+
+		return "", "", false, fmt.Errorf("decode %s on %s: %w", filePath, ref, err)
+	}
+
+	sha := fileContent.GetSHA()
+	if sha == "" {
+		return "", "", false, fmt.Errorf(
+			"%w: %s on %s",
+			errReleaseManifestMissingSHA,
+			filePath,
+			ref,
+		)
+	}
+
+	return decoded, sha, true, nil
+}
+
+func (client githubClient) updateFileContent(
+	ctx context.Context,
+	filePath string,
+	branch string,
+	blobSHA string,
+	message string,
+	content []byte,
+) error {
+	_, _, err := client.api.Repositories.UpdateFile(
+		ctx,
+		client.owner,
+		client.repo,
+		filePath,
+		&github.RepositoryContentFileOptions{
+			Message: &message,
+			Content: content,
+			SHA:     &blobSHA,
+			Branch:  &branch,
+		},
+	)
+	if err != nil {
+		slog.ErrorContext(
+			ctx,
+			"update repository file",
+			"path",
+			filePath,
+			"branch",
+			branch,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("update %s on %s: %w", filePath, branch, err)
+	}
+
+	return nil
+}
+
+func (client githubClient) getBranchSHA(
+	ctx context.Context,
+	branch string,
+) (string, bool, error) {
+	ref, resp, err := client.api.Git.GetRef(ctx, client.owner, client.repo, gitHeadsPrefix+branch)
+	if err != nil {
+		if isGitHubStatus(err, resp, http.StatusNotFound) {
+			return "", false, nil
+		}
+
+		slog.ErrorContext(ctx, "get Git branch reference", "branch", branch, "err", err)
+
+		return "", false, fmt.Errorf("get branch %s: %w", branch, err)
+	}
+
+	sha := ref.GetObject().GetSHA()
+	if sha == "" {
+		return "", false, fmt.Errorf("%w: %s", errMissingRefSHA, branch)
+	}
+
+	return sha, true, nil
+}
+
+func (client githubClient) createBranch(ctx context.Context, branch, sha string) error {
+	_, _, err := client.api.Git.CreateRef(
+		ctx,
+		client.owner,
+		client.repo,
+		github.CreateRef{
+			Ref: gitRefsHeadsPrefix + branch,
+			SHA: sha,
+		},
+	)
+	if err != nil {
+		slog.ErrorContext(
+			ctx,
+			"create Git branch reference",
+			"branch",
+			branch,
+			"sha",
+			sha,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("create branch %s at %s: %w", branch, sha, err)
+	}
+
+	return nil
+}
+
+func (client githubClient) updateBranch(
+	ctx context.Context,
+	branch string,
+	sha string,
+	force bool,
+) (bool, error) {
+	_, resp, err := client.api.Git.UpdateRef(
+		ctx,
+		client.owner,
+		client.repo,
+		gitHeadsPrefix+branch,
+		github.UpdateRef{
+			SHA:   sha,
+			Force: &force,
+		},
+	)
+	if err != nil {
+		if !force && isGitHubStatus(err, resp, http.StatusUnprocessableEntity) {
+			return false, nil
+		}
+
+		slog.ErrorContext(
+			ctx,
+			"update Git branch reference",
+			"branch",
+			branch,
+			"sha",
+			sha,
+			"force",
+			force,
+			"err",
+			err,
+		)
+
+		return false, fmt.Errorf("update branch %s to %s: %w", branch, sha, err)
+	}
+
+	return true, nil
+}
+
+func (client githubClient) findOpenPR(
+	ctx context.Context,
+	headBranch string,
+	baseBranch string,
+) (*github.PullRequest, bool, error) {
+	pulls, _, err := client.api.PullRequests.List(
+		ctx,
+		client.owner,
+		client.repo,
+		&github.PullRequestListOptions{
+			State:   githubOpenState,
+			Head:    client.owner + githubHeadSeparator + headBranch,
+			Base:    baseBranch,
+			PerPage: githubCommentsPerPage,
+		},
+	)
+	if err != nil {
+		slog.ErrorContext(
+			ctx,
+			"list open pull requests",
+			"head",
+			headBranch,
+			"base",
+			baseBranch,
+			"err",
+			err,
+		)
+
+		return nil, false, fmt.Errorf(
+			"list open pull requests from %s into %s: %w",
+			headBranch,
+			baseBranch,
+			err,
+		)
+	}
+
+	if len(pulls) == 0 {
+		return nil, false, nil
+	}
+
+	return pulls[0], true, nil
+}
+
+func (client githubClient) createPR(
+	ctx context.Context,
+	title string,
+	headBranch string,
+	baseBranch string,
+	body string,
+) (*github.PullRequest, error) {
+	created, _, err := client.api.PullRequests.Create(
+		ctx,
+		client.owner,
+		client.repo,
+		github.CreatePullRequest{
+			Title: &title,
+			Head:  headBranch,
+			Base:  baseBranch,
+			Body:  &body,
+		},
+	)
+	if err != nil {
+		slog.ErrorContext(
+			ctx,
+			"create pull request",
+			"head",
+			headBranch,
+			"base",
+			baseBranch,
+			"err",
+			err,
+		)
+
+		return nil, fmt.Errorf(
+			"create pull request from %s into %s: %w",
+			headBranch,
+			baseBranch,
+			err,
+		)
+	}
+
+	return created, nil
+}
+
+func isGitHubStatus(err error, resp *github.Response, statusCode int) bool {
+	if resp != nil && resp.StatusCode == statusCode {
+		return true
+	}
+
+	var apiErr *github.ErrorResponse
+	if errors.As(err, &apiErr) && apiErr.Response != nil {
+		return apiErr.Response.StatusCode == statusCode
+	}
+
+	return false
 }

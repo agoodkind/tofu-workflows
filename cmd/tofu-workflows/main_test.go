@@ -34,10 +34,17 @@ func executeRootHelp(t *testing.T, args ...string) string {
 func TestRootHelpListsNouns(t *testing.T) {
 	output := executeRootHelp(t, "--help")
 
-	for _, noun := range []string{"queue", "workspace"} {
+	for _, noun := range []string{"queue", "release", "workspace"} {
 		if !strings.Contains(output, noun) {
 			t.Fatalf("expected noun %q in root help:\n%s", noun, output)
 		}
+	}
+}
+
+func TestReleaseHelpListsUpdate(t *testing.T) {
+	output := executeRootHelp(t, "release", "--help")
+	if !strings.Contains(output, "update") {
+		t.Fatalf("expected verb %q in release help:\n%s", "update", output)
 	}
 }
 

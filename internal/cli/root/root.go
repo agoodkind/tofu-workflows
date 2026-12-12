@@ -10,6 +10,7 @@ import (
 
 	"github.com/agoodkind/tofu-workflows/internal/cli"
 	"github.com/agoodkind/tofu-workflows/internal/cli/queue"
+	"github.com/agoodkind/tofu-workflows/internal/cli/release"
 	"github.com/agoodkind/tofu-workflows/internal/cli/workspace"
 	"github.com/spf13/cobra"
 )
@@ -44,8 +45,8 @@ func Run() int {
 // NewRoot constructs the top-level tofu-workflows Cobra command wired to the
 // provided factory.
 //
-// The root command registers the queue and workspace noun commands and disables
-// Cobra's default completion command.
+// The root command registers the queue, release, and workspace noun commands
+// and disables Cobra's default completion command.
 //
 // Example: build the root command with buffered streams and print help.
 //
@@ -70,7 +71,7 @@ func NewRoot(factory *cli.Factory) *cobra.Command {
 	root.SetOut(factory.IOStreams.Out)
 	root.SetErr(factory.IOStreams.Err)
 
-	root.AddCommand(queue.NewCmd(factory), workspace.NewCmd(factory))
+	root.AddCommand(queue.NewCmd(factory), release.NewCmd(factory), workspace.NewCmd(factory))
 
 	return root
 }
