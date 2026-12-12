@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
@@ -17,24 +18,30 @@ import (
 )
 
 const (
-	httpPathSeparator   = "/"
-	jobQueryPrefix      = jobAPIPath + "?"
-	httpsScheme         = "https"
-	workspaceType       = "workspace"
-	jobCommentPrefix    = "deployment-main-"
-	organizationAPIPath = "/organization/"
-	jobAPIPath          = "/job"
-	workspaceAPIPath    = "/workspace/"
-	jobFilterParameter  = "filter[job]"
-	jobFilterFormat     = "workspace.id==%s;comments==%s;templateReference==%s"
-	acceptHeader        = "Accept"
-	contentTypeHeader   = "Content-Type"
-	authorizationHeader = "Authorization"
-	bearerPrefix        = "Bearer "
-	deploymentAudience  = "terrakube-deploy"
-	mediaType           = "application/vnd.api+json"
-	jobType             = "job"
-	mainBranchName      = "main"
+	httpPathSeparator       = "/"
+	jobQueryPrefix          = jobAPIPath + "?"
+	httpsScheme             = "https"
+	workspaceType           = "workspace"
+	jobCommentPrefix        = "deployment-main-"
+	organizationAPIPath     = "/organization/"
+	jobAPIPath              = "/job"
+	jobByIDPathFormat       = jobAPIPath + "/%s"
+	workspaceAPIPath        = "/workspace/"
+	tfeDiscardRunPathFormat = "/remote/tfe/v2/runs/run-%s/actions/discard"
+	jobFilterParameter      = "filter[job]"
+	jobFilterFormat         = "workspace.id==%s;comments==%s;templateReference==%s"
+	acceptHeader            = "Accept"
+	contentTypeHeader       = "Content-Type"
+	authorizationHeader     = "Authorization"
+	bearerPrefix            = "Bearer "
+	deploymentAudience      = "terrakube-deploy"
+	planAudience            = "terrakube-plan"
+	mediaType               = "application/vnd.api+json"
+	jobType                 = "job"
+	mainBranchName          = "main"
+	decimalBase             = 10
+	jobIDBitSize            = 64
+	maxStepOutputReadBytes  = 4 << 20
 )
 
 type apiClient struct {
@@ -42,8 +49,16 @@ type apiClient struct {
 	Organization string
 	Workspace    string
 	Template     string
+	Audience     string
 	Token        func(context.Context, string) (string, error)
 	Client       *http.Client
+}
+
+type jobStep struct {
+	ID     string
+	Name   string
+	Status string
+	Output string
 }
 
 func isCanonicalUUID(value string) bool {
@@ -52,20 +67,45 @@ func isCanonicalUUID(value string) bool {
 	return err == nil && parsed.String() == value
 }
 
+func validJobID(jobID string) bool {
+	number, err := strconv.ParseUint(jobID, decimalBase, jobIDBitSize)
+
+	return err == nil && number > 0 && strconv.FormatUint(number, decimalBase) == jobID
+}
+
+func apiOriginEndpoint(baseURL, endpointPath string) (string, error) {
+	endpoint, err := url.Parse(baseURL)
+	if err != nil {
+		slog.Error("parse Terrakube origin", "err", err)
+
+		return "", fmt.Errorf("parse Terrakube origin: %w", err)
+	}
+
+	endpoint.Path = endpointPath
+	endpoint.RawPath = ""
+	endpoint.RawQuery = ""
+	endpoint.Fragment = ""
+
+	return endpoint.String(), nil
+}
+
 type identifier struct {
 	Type string `json:"type"`
 	ID   string `json:"id,omitempty"`
 }
 
 type attributes struct {
-	Comments                        string           `json:"comments"`
-	Template                        string           `json:"templateReference"`
+	Comments                        string           `json:"comments,omitempty"`
+	Template                        string           `json:"templateReference,omitempty"`
 	Status                          reconcile.Status `json:"status,omitempty"`
 	Source                          string           `json:"source,omitempty"`
 	Branch                          string           `json:"branch,omitempty"`
+	OverrideBranch                  string           `json:"overrideBranch,omitempty"`
 	DefaultTemplate                 string           `json:"defaultTemplate,omitempty"`
 	RestrictApplyToConfiguredBranch bool             `json:"restrictApplyToConfiguredBranch,omitempty"`
 	Commit                          string           `json:"commitId,omitempty"`
+	Name                            string           `json:"name,omitempty"`
+	Output                          string           `json:"output,omitempty"`
 }
 
 type resource struct {
@@ -133,22 +173,57 @@ func request[T resource | []resource](
 }
 
 func (client apiClient) Submit(ctx context.Context, sha string) (string, error) {
-	return client.submitRecord(ctx, client.job(sha))
+	created, err := client.submitRecord(ctx, client.job(sha))
+	if err != nil {
+		return "", err
+	}
+
+	return created.ID, nil
 }
 
 func (client apiClient) SubmitCommit(ctx context.Context, sha string) (string, error) {
 	record := client.job(sha)
 	record.Attributes.Commit = sha
 
-	return client.submitRecord(ctx, record)
+	created, err := client.submitRecord(ctx, record)
+	if err != nil {
+		return "", err
+	}
+
+	return created.ID, nil
 }
 
 func (client apiClient) Lookup(ctx context.Context, sha string) ([]reconcile.Job, error) {
-	wanted := client.job(sha)
+	return client.lookupByComment(ctx, jobCommentPrefix+sha)
+}
+
+func (client apiClient) submitPlanJob(
+	ctx context.Context,
+	comment string,
+	branch string,
+	sha string,
+) (reconcile.Job, error) {
+	var record resource
+	record.Type = jobType
+	record.Attributes = attributes{
+		Comments:       comment,
+		Template:       client.Template,
+		OverrideBranch: branch,
+		Commit:         sha,
+	}
+	record.Relationships.Workspace.Data = identifier{Type: workspaceType, ID: client.Workspace}
+
+	return client.submitRecord(ctx, record)
+}
+
+func (client apiClient) lookupByComment(
+	ctx context.Context,
+	comment string,
+) ([]reconcile.Job, error) {
 	query := url.Values{}
 	query.Set(
 		jobFilterParameter,
-		fmt.Sprintf(jobFilterFormat, client.Workspace, wanted.Attributes.Comments, client.Template),
+		fmt.Sprintf(jobFilterFormat, client.Workspace, comment, client.Template),
 	)
 	var response envelope[[]resource]
 	if err := request(
@@ -162,11 +237,11 @@ func (client apiClient) Lookup(ctx context.Context, sha string) ([]reconcile.Job
 		return nil, err
 	}
 
-	var jobs []reconcile.Job
+	jobs := make([]reconcile.Job, 0, len(response.Data))
 
 	for _, record := range response.Data {
 		if record.Type != jobType || record.ID == "" ||
-			record.Attributes.Comments != wanted.Attributes.Comments ||
+			record.Attributes.Comments != comment ||
 			record.Attributes.Template != client.Template ||
 			record.Relationships.Workspace.Data.ID != client.Workspace {
 			return nil, errUnexpectedJob
@@ -185,12 +260,213 @@ func (client apiClient) Lookup(ctx context.Context, sha string) ([]reconcile.Job
 	return jobs, nil
 }
 
-func (client apiClient) submitRecord(ctx context.Context, record resource) (string, error) {
+func (client apiClient) getJob(ctx context.Context, jobID string) (reconcile.Job, error) {
+	if !validJobID(jobID) {
+		return reconcile.Job{}, errUnexpectedJob
+	}
+
+	var response envelope[resource]
+	if err := request(
+		ctx,
+		client,
+		http.MethodGet,
+		fmt.Sprintf(jobByIDPathFormat, jobID),
+		nil,
+		&response,
+	); err != nil {
+		return reconcile.Job{}, err
+	}
+
+	if response.Data.Type != jobType || response.Data.ID != jobID {
+		return reconcile.Job{}, errUnexpectedJob
+	}
+
+	return reconcile.Job{
+		ID:     response.Data.ID,
+		Status: response.Data.Attributes.Status,
+		Commit: response.Data.Attributes.Commit,
+	}, nil
+}
+
+func (client apiClient) listJobSteps(ctx context.Context, jobID string) ([]jobStep, error) {
+	if !validJobID(jobID) {
+		return nil, errUnexpectedJob
+	}
+
+	var response envelope[[]resource]
+	if err := request(
+		ctx,
+		client,
+		http.MethodGet,
+		fmt.Sprintf(jobStepsPathFormat, jobID),
+		nil,
+		&response,
+	); err != nil {
+		return nil, err
+	}
+
+	steps := make([]jobStep, 0, len(response.Data))
+
+	for _, record := range response.Data {
+		if record.Type != stepType || !isCanonicalUUID(record.ID) {
+			return nil, errUnexpectedJob
+		}
+
+		steps = append(
+			steps,
+			jobStep{
+				ID:     record.ID,
+				Name:   record.Attributes.Name,
+				Status: string(record.Attributes.Status),
+				Output: record.Attributes.Output,
+			},
+		)
+	}
+
+	return steps, nil
+}
+
+func (client apiClient) readStepOutput(
+	ctx context.Context,
+	jobID string,
+	stepID string,
+) (string, error) {
+	if !validJobID(jobID) || !isCanonicalUUID(stepID) {
+		return "", errUnexpectedJob
+	}
+
+	endpoint, err := apiOriginEndpoint(
+		client.BaseURL,
+		fmt.Sprintf(stepOutputPathFormat, client.Organization, jobID, stepID),
+	)
+	if err != nil {
+		return "", err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		slog.ErrorContext(
+			ctx,
+			"prepare step output request",
+			"job",
+			jobID,
+			"step",
+			stepID,
+			"err",
+			err,
+		)
+
+		return "", fmt.Errorf("prepare step output request: %w", err)
+	}
+
+	if err := client.authorize(ctx, req); err != nil {
+		return "", err
+	}
+
+	res, err := client.Client.Do(req)
+	if err != nil {
+		slog.ErrorContext(ctx, "read step output", "job", jobID, "step", stepID, "err", err)
+
+		return "", fmt.Errorf("read step output: %w", err)
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode == http.StatusNotFound {
+		return "", nil
+	}
+
+	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
+		slog.ErrorContext(
+			ctx,
+			"Terrakube step output returned error status",
+			"job",
+			jobID,
+			"step",
+			stepID,
+			"status",
+			res.Status,
+			"err",
+			reconcile.ErrQueue,
+		)
+
+		return "", fmt.Errorf(
+			"%w: Terrakube step output request returned %s",
+			reconcile.ErrQueue,
+			res.Status,
+		)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxStepOutputReadBytes))
+	if err != nil {
+		slog.ErrorContext(ctx, "read step output body", "job", jobID, "step", stepID, "err", err)
+
+		return "", fmt.Errorf("read step output body: %w", err)
+	}
+
+	return string(data), nil
+}
+
+func (client apiClient) discardRun(ctx context.Context, jobID string) error {
+	if !validJobID(jobID) {
+		return errUnexpectedJob
+	}
+
+	endpoint, err := apiOriginEndpoint(client.BaseURL, fmt.Sprintf(tfeDiscardRunPathFormat, jobID))
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		slog.ErrorContext(ctx, "prepare run discard request", "job", jobID, "err", err)
+
+		return fmt.Errorf("prepare run discard request: %w", err)
+	}
+
+	if err := client.authorize(ctx, req); err != nil {
+		return err
+	}
+
+	res, err := client.Client.Do(req)
+	if err != nil {
+		slog.ErrorContext(ctx, "send run discard request", "job", jobID, "err", err)
+
+		return fmt.Errorf("send run discard request: %w", err)
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
+		slog.ErrorContext(
+			ctx,
+			"Terrakube discard run returned error status",
+			"job",
+			jobID,
+			"status",
+			res.Status,
+			"err",
+			reconcile.ErrQueue,
+		)
+
+		return fmt.Errorf(
+			"%w: Terrakube discard run %s returned %s",
+			reconcile.ErrQueue,
+			jobID,
+			res.Status,
+		)
+	}
+
+	return nil
+}
+
+func (client apiClient) submitRecord(
+	ctx context.Context,
+	record resource,
+) (reconcile.Job, error) {
 	data, err := json.Marshal(envelope[resource]{Data: record})
 	if err != nil {
 		slog.ErrorContext(ctx, "encode Terrakube job", "error", err)
 
-		return "", fmt.Errorf("encode job: %w", err)
+		return reconcile.Job{}, fmt.Errorf("encode job: %w", err)
 	}
 
 	var response envelope[resource]
@@ -202,14 +478,23 @@ func (client apiClient) submitRecord(ctx context.Context, record resource) (stri
 		bytes.NewReader(data),
 		&response,
 	); err != nil {
-		return "", err
+		return reconcile.Job{}, err
 	}
 
-	if response.Data.Type != jobType {
-		return "", errMissingJob
+	if response.Data.Type != jobType || response.Data.ID == "" {
+		return reconcile.Job{}, errMissingJob
 	}
 
-	return response.Data.ID, nil
+	status := response.Data.Attributes.Status
+	if status == "" {
+		status = reconcile.StatusPending
+	}
+
+	return reconcile.Job{
+		ID:     response.Data.ID,
+		Status: status,
+		Commit: response.Data.Attributes.Commit,
+	}, nil
 }
 
 func (client apiClient) validate() error {
@@ -266,7 +551,11 @@ func (client apiClient) verifyWorkspace(ctx context.Context, branch, expectedOri
 	return nil
 }
 
-func (client apiClient) verifyDirectWorkspace(ctx context.Context, expectedOrigin string) error {
+func (client apiClient) verifyDirectWorkspace(
+	ctx context.Context,
+	expectedOrigin string,
+	expectedDefaultTemplate string,
+) error {
 	var response envelope[resource]
 	if err := request(
 		ctx,
@@ -283,7 +572,7 @@ func (client apiClient) verifyDirectWorkspace(ctx context.Context, expectedOrigi
 	if response.Data.Type != workspaceType || response.Data.ID != client.Workspace ||
 		workspace.Branch != mainBranchName ||
 		workspace.RestrictApplyToConfiguredBranch ||
-		workspace.DefaultTemplate != client.Template {
+		(expectedDefaultTemplate != "" && workspace.DefaultTemplate != expectedDefaultTemplate) {
 		return errDirectWorkspacePolicy
 	}
 
@@ -300,6 +589,7 @@ func matchesPromotionRepository(actual, expected string) bool {
 
 var (
 	errAPIURL             = errors.New("configure an HTTPS API base URL")
+	errDashboardURL       = errors.New("configure an HTTP or HTTPS dashboard URL")
 	errMissingAPISettings = errors.New(
 		"configure organization, workspace and template UUIDs and GitHub OIDC",
 	)
@@ -315,7 +605,12 @@ var (
 )
 
 func (client apiClient) authorize(ctx context.Context, req *http.Request) error {
-	token, err := client.Token(ctx, deploymentAudience)
+	audience := client.Audience
+	if audience == "" {
+		audience = deploymentAudience
+	}
+
+	token, err := client.Token(ctx, audience)
 	if err != nil || token == "" {
 		return errOIDC
 	}

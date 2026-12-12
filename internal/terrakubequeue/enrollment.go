@@ -46,26 +46,45 @@ var (
 	errDisabled = errors.New("deployment is disabled or its protected environment changed")
 )
 
-// TerrakubeConfig configures the Terrakube API endpoint, organization, and job
-// template shared by enrolled workspaces.
+// TerrakubeConfig configures the Terrakube API endpoint, organization, job
+// templates, and optional dashboard URL shared by enrolled workspaces.
 //
-// Validation requires canonical UUIDs for OrganizationID and TemplateID, and an
-// HTTP or HTTPS APIURL without credentials, query parameters, or fragments.
-// URLs such as "ftp://tf.example" or "https://api.example/v1?x=1" fail
-// validation when loading enrollments.
+// Validation requires canonical UUIDs for OrganizationID, TemplateID, and any
+// non-empty PlanTemplateID, and HTTP or HTTPS URLs without credentials, query
+// parameters, or fragments for APIURL and any non-empty DashboardURL. URLs
+// such as "ftp://tf.example" or "https://api.example/v1?x=1" fail validation
+// when loading enrollments.
 type TerrakubeConfig struct {
 	APIURL         string `json:"api_url"`
 	OrganizationID string `json:"organization_id"`
 	TemplateID     string `json:"template_id"`
+	DashboardURL   string `json:"dashboard_url,omitempty"`
+	PlanTemplateID string `json:"plan_template_id,omitempty"`
 }
 
 func (cfg TerrakubeConfig) valid() bool {
-	if cfg.APIURL == "" || !isCanonicalUUID(cfg.OrganizationID) ||
+	if !validHTTPURL(cfg.APIURL) || !isCanonicalUUID(cfg.OrganizationID) ||
 		!isCanonicalUUID(cfg.TemplateID) {
 		return false
 	}
 
-	parsed, err := url.Parse(cfg.APIURL)
+	if cfg.DashboardURL != "" && !validHTTPURL(cfg.DashboardURL) {
+		return false
+	}
+
+	if cfg.PlanTemplateID != "" && !isCanonicalUUID(cfg.PlanTemplateID) {
+		return false
+	}
+
+	return true
+}
+
+func validHTTPURL(raw string) bool {
+	if raw == "" {
+		return false
+	}
+
+	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != httpScheme && parsed.Scheme != httpsScheme) ||
 		parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" ||
 		parsed.Fragment != "" {

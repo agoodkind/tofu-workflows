@@ -10,6 +10,14 @@ inputs:
     description: Checkout path relative to GITHUB_WORKSPACE or an absolute path.
     required: false
     default: '.'
+  comment-pr:
+    description: Wait for submitted apply jobs and post results on merged pull requests.
+    required: false
+    default: 'false'
+  github-token:
+    description: GitHub token used to look up merged pull requests and update comments.
+    required: false
+    default: ${{ github.token }}
 runs:
   using: composite
   steps:
@@ -22,4 +30,6 @@ runs:
       env:
         TERRAKUBE_TARGET_COMMIT: ${{ inputs.commit }}
         TERRAKUBE_CHECKOUT_PATH: ${{ inputs.path }}
+        TERRAKUBE_COMMENT_PR: ${{ inputs.comment-pr }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
       run: go run ./cmd/tofu-workflows queue submit

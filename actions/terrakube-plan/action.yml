@@ -1,0 +1,25 @@
+# This composite action runs terrakube-queue plan from tofu-workflows so pull requests post Terrakube plan summaries.
+name: Plan Terrakube workspaces
+description: Run Terrakube plan-only jobs for affected workspaces and comment results on pull requests.
+inputs:
+  path:
+    description: Checkout path relative to GITHUB_WORKSPACE or an absolute path.
+    required: false
+    default: '.'
+  github-token:
+    description: GitHub token used to read and update pull request comments.
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: ${{ github.action_path }}/../../go.mod
+        cache: false
+    - shell: bash
+      working-directory: ${{ github.action_path }}/../..
+      env:
+        TERRAKUBE_CHECKOUT_PATH: ${{ inputs.path }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: go run ./cmd/tofu-workflows queue plan

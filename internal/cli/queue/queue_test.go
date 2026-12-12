@@ -27,7 +27,7 @@ func TestNewCmdHelpListsQueueVerbs(t *testing.T) {
 
 	output := out.String()
 
-	for _, verb := range []string{"deploy", "matrix", "affected", "submit"} {
+	for _, verb := range []string{"deploy", "matrix", "affected", "submit", "plan"} {
 		if !strings.Contains(output, verb) {
 			t.Fatalf("expected verb %q in help output:\n%s", verb, output)
 		}

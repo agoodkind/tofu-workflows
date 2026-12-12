@@ -1,0 +1,489 @@
+package terrakubequeue
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
+)
+
+const (
+	planCommentMarker      = "<!-- terrakube-plan -->"
+	applyCommentMarker     = "<!-- terrakube-apply -->"
+	planCommentHeading     = "Terrakube Plan"
+	applyCommentHeading    = "Terrakube Apply"
+	stepNamePlan           = "plan"
+	stepNameApply          = "apply"
+	stepStatusNotExecuted  = "notExecuted"
+	dashboardRunPathFormat = "/organizations/%s/workspaces/%s/runs/%s"
+	shortSHALength         = 7
+	maxCommentBytes        = 58000
+	minOutputBudgetBytes   = 64
+	defaultFenceLength     = 3
+	truncationNotice       = "\n... (output truncated; see full log in Terrakube)"
+	emptyOutputMessage     = "Terrakube did not return step output."
+	summaryNoChanges       = "No changes"
+	summaryFailed          = "Failed"
+	summaryCancelled       = "Cancelled"
+	summaryRejected        = "Rejected"
+	summaryCompleted       = "Completed"
+	summaryPending         = "Pending"
+	summaryQueued          = "Queued"
+	summaryRunning         = "Running"
+	summaryWaitingApproval = "Waiting for approval"
+	summaryApproved        = "Approved"
+)
+
+var (
+	ansiCSIPattern     = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	ansiOSCPattern     = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+	ansiTwoBytePattern = regexp.MustCompile(`\x1b[@-Z\\-_]`)
+	planSummaryPattern = regexp.MustCompile(
+		`Plan: [0-9]+ to add, [0-9]+ to change, [0-9]+ to destroy\.`,
+	)
+	applySummaryPattern = regexp.MustCompile(
+		`Apply complete! Resources: [0-9]+ added, [0-9]+ changed, [0-9]+ destroyed\.`,
+	)
+)
+
+type trackedJob struct {
+	workspaceName string
+	workspaceID   string
+	jobID         string
+	status        reconcile.Status
+	summary       string
+	output        string
+}
+
+func isActiveStatus(status reconcile.Status) bool {
+	switch status {
+	case reconcile.StatusPending,
+		reconcile.StatusQueue,
+		reconcile.StatusRunning,
+		reconcile.StatusWaitingApproval,
+		reconcile.StatusApproved:
+		return true
+	case reconcile.StatusCompleted,
+		reconcile.StatusNoChanges,
+		reconcile.StatusFailed,
+		reconcile.StatusCancelled,
+		reconcile.StatusRejected:
+		return false
+	default:
+		return false
+	}
+}
+
+func isTerminalStatus(status reconcile.Status) bool {
+	switch status {
+	case reconcile.StatusCompleted,
+		reconcile.StatusNoChanges,
+		reconcile.StatusFailed,
+		reconcile.StatusCancelled,
+		reconcile.StatusRejected:
+		return true
+	case reconcile.StatusPending,
+		reconcile.StatusQueue,
+		reconcile.StatusRunning,
+		reconcile.StatusWaitingApproval,
+		reconcile.StatusApproved:
+		return false
+	default:
+		return false
+	}
+}
+
+func isFailureStatus(status reconcile.Status) bool {
+	switch status {
+	case reconcile.StatusFailed, reconcile.StatusCancelled, reconcile.StatusRejected:
+		return true
+	case reconcile.StatusPending,
+		reconcile.StatusQueue,
+		reconcile.StatusRunning,
+		reconcile.StatusWaitingApproval,
+		reconcile.StatusApproved,
+		reconcile.StatusCompleted,
+		reconcile.StatusNoChanges:
+		return false
+	default:
+		return false
+	}
+}
+
+func statusLabel(status reconcile.Status) string {
+	switch status {
+	case reconcile.StatusPending:
+		return summaryPending
+	case reconcile.StatusQueue:
+		return summaryQueued
+	case reconcile.StatusRunning:
+		return summaryRunning
+	case reconcile.StatusWaitingApproval:
+		return summaryWaitingApproval
+	case reconcile.StatusApproved:
+		return summaryApproved
+	case reconcile.StatusCompleted:
+		return summaryCompleted
+	case reconcile.StatusNoChanges:
+		return summaryNoChanges
+	case reconcile.StatusFailed:
+		return summaryFailed
+	case reconcile.StatusCancelled:
+		return summaryCancelled
+	case reconcile.StatusRejected:
+		return summaryRejected
+	default:
+		return string(status)
+	}
+}
+
+func shortCommitSHA(sha string) string {
+	if len(sha) > shortSHALength {
+		return sha[:shortSHALength]
+	}
+
+	return sha
+}
+
+func stripANSI(raw string) string {
+	cleaned := ansiOSCPattern.ReplaceAllString(raw, "")
+	cleaned = ansiCSIPattern.ReplaceAllString(cleaned, "")
+	cleaned = ansiTwoBytePattern.ReplaceAllString(cleaned, "")
+	cleaned = strings.ReplaceAll(cleaned, "\r\n", "\n")
+	cleaned = strings.ReplaceAll(cleaned, "\r", "\n")
+
+	return cleaned
+}
+
+func extractPlanSummary(status reconcile.Status, cleanedOutput string) string {
+	switch status {
+	case reconcile.StatusFailed, reconcile.StatusCancelled, reconcile.StatusRejected,
+		reconcile.StatusNoChanges, reconcile.StatusPending, reconcile.StatusQueue,
+		reconcile.StatusRunning, reconcile.StatusWaitingApproval, reconcile.StatusApproved:
+		return statusLabel(status)
+	case reconcile.StatusCompleted:
+		if matched := planSummaryPattern.FindString(cleanedOutput); matched != "" {
+			return matched
+		}
+
+		if strings.Contains(cleanedOutput, "No changes.") {
+			return summaryNoChanges
+		}
+
+		return summaryCompleted
+	default:
+		return statusLabel(status)
+	}
+}
+
+func extractApplySummary(status reconcile.Status, cleanedOutput string) string {
+	switch status {
+	case reconcile.StatusFailed, reconcile.StatusCancelled, reconcile.StatusRejected,
+		reconcile.StatusNoChanges, reconcile.StatusPending, reconcile.StatusQueue,
+		reconcile.StatusRunning, reconcile.StatusWaitingApproval, reconcile.StatusApproved:
+		return statusLabel(status)
+	case reconcile.StatusCompleted:
+		if matched := applySummaryPattern.FindString(cleanedOutput); matched != "" {
+			return matched
+		}
+
+		if strings.Contains(cleanedOutput, "No changes.") {
+			return summaryNoChanges
+		}
+
+		return summaryCompleted
+	default:
+		return statusLabel(status)
+	}
+}
+
+func trimPlanOutput(cleaned string) string {
+	return trimOutputFromMarkers(
+		cleaned,
+		[]string{
+			"Note: Objects have changed outside of",
+			"OpenTofu used the selected providers",
+			"Terraform used the selected providers",
+			"OpenTofu will perform the following actions:",
+			"Terraform will perform the following actions:",
+			"No changes.",
+			"Changes to Outputs:",
+			"Plan:",
+			"╷",
+			"Error:",
+		},
+	)
+}
+
+func trimApplyOutput(cleaned string) string {
+	return trimOutputFromMarkers(
+		cleaned,
+		[]string{
+			"Creating...",
+			"Modifying...",
+			"Destroying...",
+			"Creation complete",
+			"Modifications complete",
+			"Destruction complete",
+			"Apply complete!",
+			"No changes.",
+			"Outputs:",
+			"╷",
+			"Error:",
+		},
+	)
+}
+
+func trimOutputFromMarkers(cleaned string, markers []string) string {
+	trimmed := strings.TrimSpace(cleaned)
+	if trimmed == "" {
+		return ""
+	}
+
+	lines := strings.Split(trimmed, "\n")
+
+	for index, line := range lines {
+		candidate := strings.TrimSpace(line)
+
+		for _, marker := range markers {
+			if strings.HasPrefix(candidate, marker) || strings.Contains(candidate, marker) {
+				return strings.TrimSpace(strings.Join(lines[index:], "\n"))
+			}
+		}
+	}
+
+	return trimmed
+}
+
+func selectStepByName(steps []jobStep, target string) (jobStep, bool) {
+	for _, step := range steps {
+		if strings.EqualFold(strings.TrimSpace(step.Name), target) {
+			return step, true
+		}
+	}
+
+	for _, step := range steps {
+		if strings.Contains(strings.ToLower(step.Name), target) {
+			return step, true
+		}
+	}
+
+	return jobStep{}, false
+}
+
+func selectPlanStep(steps []jobStep) (jobStep, bool) {
+	if step, ok := selectStepByName(steps, stepNamePlan); ok {
+		return step, true
+	}
+
+	for _, step := range slices.Backward(steps) {
+		if !strings.EqualFold(step.Status, stepStatusNotExecuted) {
+			return step, true
+		}
+	}
+
+	if len(steps) > 0 {
+		return steps[0], true
+	}
+
+	return jobStep{}, false
+}
+
+func fetchPlanStepOutput(
+	ctx context.Context,
+	client apiClient,
+	jobID string,
+) (string, error) {
+	steps, err := client.listJobSteps(ctx, jobID)
+	if err != nil {
+		return "", err
+	}
+
+	step, ok := selectPlanStep(steps)
+	if !ok || strings.EqualFold(step.Status, stepStatusNotExecuted) {
+		return "", nil
+	}
+
+	raw, err := client.readStepOutput(ctx, jobID, step.ID)
+	if err != nil {
+		return "", err
+	}
+
+	return stripANSI(raw), nil
+}
+
+func fetchApplyStepOutput(
+	ctx context.Context,
+	client apiClient,
+	jobID string,
+) (string, bool, error) {
+	steps, err := client.listJobSteps(ctx, jobID)
+	if err != nil {
+		return "", false, err
+	}
+
+	if applyStep, ok := selectStepByName(steps, stepNameApply); ok &&
+		!strings.EqualFold(applyStep.Status, stepStatusNotExecuted) {
+		raw, err := client.readStepOutput(ctx, jobID, applyStep.ID)
+		if err != nil {
+			return "", false, err
+		}
+
+		cleaned := stripANSI(raw)
+		if strings.TrimSpace(cleaned) != "" {
+			return cleaned, true, nil
+		}
+	}
+
+	planStep, ok := selectPlanStep(steps)
+	if !ok || strings.EqualFold(planStep.Status, stepStatusNotExecuted) {
+		return "", false, nil
+	}
+
+	raw, err := client.readStepOutput(ctx, jobID, planStep.ID)
+	if err != nil {
+		return "", false, err
+	}
+
+	return stripANSI(raw), false, nil
+}
+
+func formatRunLink(dashboardURL, orgID, workspaceID, jobID string) string {
+	label := "Run #" + jobID
+	if dashboardURL == "" {
+		return label
+	}
+
+	runURL := strings.TrimRight(dashboardURL, httpPathSeparator) + fmt.Sprintf(
+		dashboardRunPathFormat,
+		orgID,
+		workspaceID,
+		jobID,
+	)
+
+	return fmt.Sprintf("[%s](%s)", label, runURL)
+}
+
+func renderEmptyPlanComment(headSHA string) string {
+	short := shortCommitSHA(headSHA)
+
+	return fmt.Sprintf(
+		"%s\n### %s (`%s`)\n\nCommit `%s` affects zero enrolled workspaces.\n",
+		planCommentMarker,
+		planCommentHeading,
+		short,
+		short,
+	)
+}
+
+func renderJobComment(
+	marker string,
+	heading string,
+	headSHA string,
+	dashboardURL string,
+	orgID string,
+	jobs []trackedJob,
+	includeDetails bool,
+) string {
+	var header strings.Builder
+
+	short := shortCommitSHA(headSHA)
+	fmt.Fprintf(&header, "%s\n### %s (`%s`)\n\n", marker, heading, short)
+	header.WriteString("| Workspace | Status | Run |\n")
+	header.WriteString("| --- | --- | --- |\n")
+
+	for _, job := range jobs {
+		summary := job.summary
+		if summary == "" {
+			summary = statusLabel(job.status)
+		}
+
+		runLink := formatRunLink(dashboardURL, orgID, job.workspaceID, job.jobID)
+		fmt.Fprintf(&header, "| `%s` | %s | %s |\n", job.workspaceName, summary, runLink)
+	}
+
+	if !includeDetails || len(jobs) == 0 {
+		return header.String()
+	}
+
+	remaining := maxCommentBytes - header.Len()
+	perJobBudget := remaining / len(jobs)
+
+	var body strings.Builder
+
+	body.WriteString(header.String())
+
+	for _, job := range jobs {
+		summary := job.summary
+		if summary == "" {
+			summary = statusLabel(job.status)
+		}
+
+		output := strings.TrimSpace(job.output)
+		if output == "" {
+			output = emptyOutputMessage
+		}
+
+		fence := safeCodeFence(output)
+		prefix := fmt.Sprintf(
+			"\n<details>\n<summary><code>%s</code>: %s</summary>\n\n%stext\n",
+			job.workspaceName,
+			summary,
+			fence,
+		)
+		suffix := fmt.Sprintf("\n%s\n\n</details>\n", fence)
+		budget := perJobBudget - len(prefix) - len(suffix)
+		output = truncateOutput(output, budget)
+
+		body.WriteString(prefix)
+		body.WriteString(output)
+		body.WriteString(suffix)
+	}
+
+	result := body.String()
+	if len(result) > maxCommentBytes {
+		return truncateOutput(result, maxCommentBytes)
+	}
+
+	return result
+}
+
+func safeCodeFence(content string) string {
+	fence := strings.Repeat("`", defaultFenceLength)
+	for strings.Contains(content, fence) {
+		fence += "`"
+	}
+
+	return fence
+}
+
+func truncateOutput(content string, maxBytes int) string {
+	if maxBytes < minOutputBudgetBytes {
+		maxBytes = minOutputBudgetBytes
+	}
+
+	if len(content) <= maxBytes {
+		return content
+	}
+
+	limit := maxBytes - len(truncationNotice)
+	if limit <= 0 {
+		return strings.TrimSpace(truncationNotice)
+	}
+
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(content[cut]) {
+		cut--
+	}
+
+	prefix := content[:cut]
+	if newline := strings.LastIndex(prefix, "\n"); newline > cut/2 {
+		prefix = prefix[:newline]
+	}
+
+	return strings.TrimRight(prefix, "\n") + truncationNotice
+}

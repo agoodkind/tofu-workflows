@@ -1,0 +1,1204 @@
+package terrakubequeue
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
+	git "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
+)
+
+const (
+	testPlanTemplateID    = "d368ca55-c3bc-4bc8-a190-30562166bf86"
+	testDashboardURL      = "https://dashboard.terrakube.invalid"
+	testGitHubToken       = "ghs_test_token"
+	testPlanStepUUID      = "aaaaaaaa-aaaa-4000-8000-aaaaaaaaaaaa"
+	testApplyStepUUID     = "bbbbbbbb-bbbb-4000-8000-bbbbbbbbbbbb"
+	testPlanOIDCToken     = "oidc-plan-token"
+	testDeployOIDCToken   = "oidc-deploy-token"
+	testPRFeatureBranch   = "feat/update-workspaces"
+	testPRNumber          = 42
+	testMaxCommentCeiling = 60000
+)
+
+type mockTerrakubeJob struct {
+	id             string
+	workspaceID    string
+	comments       string
+	templateID     string
+	overrideBranch string
+	commitID       string
+	statuses       []reconcile.Status
+	pollIndex      int
+	steps          []jobStep
+	stepOutputs    map[string]string
+}
+
+func (job *mockTerrakubeJob) currentStatus() reconcile.Status {
+	if len(job.statuses) == 0 {
+		return reconcile.StatusCompleted
+	}
+
+	if job.pollIndex >= len(job.statuses) {
+		return job.statuses[len(job.statuses)-1]
+	}
+
+	return job.statuses[job.pollIndex]
+}
+
+type mockTerrakubeHTTP struct {
+	mu           sync.Mutex
+	orgID        string
+	expectedAuth string
+	jobs         map[string]*mockTerrakubeJob
+	nextJobID    int
+	discarded    []string
+	submitted    []*mockTerrakubeJob
+	requestCount int
+	onSubmit     func(*mockTerrakubeJob)
+}
+
+func newMockTerrakubeHTTP(expectedAuth string) *mockTerrakubeHTTP {
+	return &mockTerrakubeHTTP{
+		orgID:        submitTestOrgID,
+		expectedAuth: expectedAuth,
+		jobs:         map[string]*mockTerrakubeJob{},
+		nextJobID:    300,
+	}
+}
+
+func (mock *mockTerrakubeHTTP) addJob(job *mockTerrakubeJob) {
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+	mock.jobs[job.id] = job
+}
+
+func (mock *mockTerrakubeHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+
+	mock.requestCount++
+
+	if r.Header.Get(authorizationHeader) != bearerPrefix+mock.expectedAuth {
+		http.Error(w, `{"errors":[{"detail":"unauthorized"}]}`, http.StatusUnauthorized)
+
+		return
+	}
+
+	if strings.HasPrefix(r.URL.Path, "/remote/tfe/v2/runs/run-") &&
+		strings.HasSuffix(r.URL.Path, "/actions/discard") && r.Method == http.MethodPost {
+		trimmed := strings.TrimPrefix(r.URL.Path, "/remote/tfe/v2/runs/run-")
+		jobID := strings.TrimSuffix(trimmed, "/actions/discard")
+		mock.discarded = append(mock.discarded, jobID)
+		if job, ok := mock.jobs[jobID]; ok {
+			job.statuses = []reconcile.Status{reconcile.StatusCancelled}
+			job.pollIndex = 0
+		}
+
+		w.WriteHeader(http.StatusAccepted)
+
+		return
+	}
+
+	outputPrefix := fmt.Sprintf("/tfoutput/v1/organization/%s/job/", mock.orgID)
+	if strings.HasPrefix(r.URL.Path, outputPrefix) && r.Method == http.MethodGet {
+		rest := strings.TrimPrefix(r.URL.Path, outputPrefix)
+		parts := strings.Split(rest, "/step/")
+		if len(parts) != 2 {
+			http.NotFound(w, r)
+
+			return
+		}
+
+		job, ok := mock.jobs[parts[0]]
+		if !ok {
+			http.NotFound(w, r)
+
+			return
+		}
+
+		text, ok := job.stepOutputs[parts[1]]
+		if !ok {
+			http.NotFound(w, r)
+
+			return
+		}
+
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, text)
+
+		return
+	}
+
+	apiPrefix := "/api/v1/organization/" + mock.orgID
+	if !strings.HasPrefix(r.URL.Path, apiPrefix) {
+		http.NotFound(w, r)
+
+		return
+	}
+
+	subPath := strings.TrimPrefix(r.URL.Path, apiPrefix)
+
+	if r.Method == http.MethodGet && strings.HasPrefix(subPath, workspaceAPIPath) {
+		wsID := strings.TrimPrefix(subPath, workspaceAPIPath)
+		body := fmt.Sprintf(
+			`{"data":{"type":"workspace","id":%q,"attributes":{"branch":"main","source":%q,"defaultTemplate":%q,"restrictApplyToConfiguredBranch":false}}}`,
+			wsID,
+			expectedTestOrigin+".git",
+			submitTestTemplateID,
+		)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, body)
+
+		return
+	}
+
+	if r.Method == http.MethodGet && subPath == jobAPIPath {
+		filter := r.URL.Query().Get(jobFilterParameter)
+		parts := strings.Split(filter, ";")
+		var wantWS, wantComment, wantTemplate string
+
+		for _, part := range parts {
+			if v, ok := strings.CutPrefix(part, "workspace.id=="); ok {
+				wantWS = v
+			} else if v, ok := strings.CutPrefix(part, "comments=="); ok {
+				wantComment = v
+			} else if v, ok := strings.CutPrefix(part, "templateReference=="); ok {
+				wantTemplate = v
+			}
+		}
+
+		var records []resource
+
+		for _, job := range mock.jobs {
+			if job.workspaceID == wantWS && job.comments == wantComment &&
+				job.templateID == wantTemplate {
+				records = append(records, jobResource(job))
+			}
+		}
+
+		_ = json.NewEncoder(w).Encode(envelope[[]resource]{Data: records})
+
+		return
+	}
+
+	if r.Method == http.MethodPost && subPath == jobAPIPath {
+		var payload envelope[resource]
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+
+			return
+		}
+
+		mock.nextJobID++
+		jobID := fmt.Sprintf("%d", mock.nextJobID)
+		job := &mockTerrakubeJob{
+			id:             jobID,
+			workspaceID:    payload.Data.Relationships.Workspace.Data.ID,
+			comments:       payload.Data.Attributes.Comments,
+			templateID:     payload.Data.Attributes.Template,
+			overrideBranch: payload.Data.Attributes.OverrideBranch,
+			commitID:       payload.Data.Attributes.Commit,
+			statuses:       []reconcile.Status{reconcile.StatusPending, reconcile.StatusCompleted},
+			steps: []jobStep{
+				{ID: testPlanStepUUID, Name: "Plan", Status: "completed"},
+			},
+			stepOutputs: map[string]string{
+				testPlanStepUUID: "No changes.",
+			},
+		}
+		if mock.onSubmit != nil {
+			mock.onSubmit(job)
+		}
+
+		mock.jobs[jobID] = job
+		mock.submitted = append(mock.submitted, job)
+
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(envelope[resource]{Data: jobResource(job)})
+
+		return
+	}
+
+	if r.Method == http.MethodGet && strings.HasPrefix(subPath, jobAPIPath+"/") {
+		rest := strings.TrimPrefix(subPath, jobAPIPath+"/")
+		if jobID, isSteps := strings.CutSuffix(rest, "/step"); isSteps {
+			job, ok := mock.jobs[jobID]
+			if !ok {
+				http.NotFound(w, r)
+
+				return
+			}
+
+			var records []resource
+
+			for _, step := range job.steps {
+				var rec resource
+				rec.Type = stepType
+				rec.ID = step.ID
+				rec.Attributes.Name = step.Name
+				rec.Attributes.Status = reconcile.Status(step.Status)
+				rec.Attributes.Output = step.Output
+				records = append(records, rec)
+			}
+
+			_ = json.NewEncoder(w).Encode(envelope[[]resource]{Data: records})
+
+			return
+		}
+
+		job, ok := mock.jobs[rest]
+		if !ok {
+			http.NotFound(w, r)
+
+			return
+		}
+
+		if job.pollIndex < len(job.statuses)-1 {
+			job.pollIndex++
+		}
+
+		_ = json.NewEncoder(w).Encode(envelope[resource]{Data: jobResource(job)})
+
+		return
+	}
+
+	http.NotFound(w, r)
+}
+
+func jobResource(job *mockTerrakubeJob) resource {
+	var rec resource
+	rec.Type = jobType
+	rec.ID = job.id
+	rec.Attributes = attributes{
+		Comments:       job.comments,
+		Template:       job.templateID,
+		Status:         job.currentStatus(),
+		Commit:         job.commitID,
+		OverrideBranch: job.overrideBranch,
+	}
+	rec.Relationships.Workspace.Data = identifier{Type: workspaceType, ID: job.workspaceID}
+
+	return rec
+}
+
+type mockGitHubHTTP struct {
+	mu            sync.Mutex
+	comments      []githubIssueComment
+	commentBodies []string
+	nextCommentID int64
+	pullsBySHA    map[string][]githubPullRequest
+	postCount     int
+	patchCount    int
+}
+
+func newMockGitHubHTTP() *mockGitHubHTTP {
+	return &mockGitHubHTTP{
+		nextCommentID: 1000,
+		pullsBySHA:    map[string][]githubPullRequest{},
+	}
+}
+
+func (mock *mockGitHubHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+
+	if r.Header.Get(authorizationHeader) != bearerPrefix+testGitHubToken ||
+		r.Header.Get(acceptHeader) != githubAcceptHeaderValue ||
+		r.Header.Get(githubAPIVersionHeader) != githubAPIVersionValue {
+		http.Error(w, "missing headers", http.StatusUnauthorized)
+
+		return
+	}
+
+	repoPrefix := "/repos/" + submitTestRepoName
+	if !strings.HasPrefix(r.URL.Path, repoPrefix) {
+		http.NotFound(w, r)
+
+		return
+	}
+
+	subPath := strings.TrimPrefix(r.URL.Path, repoPrefix)
+
+	if r.Method == http.MethodGet && strings.HasPrefix(subPath, "/commits/") &&
+		strings.HasSuffix(subPath, "/pulls") {
+		sha := strings.TrimSuffix(strings.TrimPrefix(subPath, "/commits/"), "/pulls")
+		pulls := mock.pullsBySHA[sha]
+		if pulls == nil {
+			pulls = []githubPullRequest{}
+		}
+
+		_ = json.NewEncoder(w).Encode(pulls)
+
+		return
+	}
+
+	if r.Method == http.MethodGet && strings.HasPrefix(subPath, "/issues/") &&
+		strings.HasSuffix(subPath, "/comments") {
+		comments := mock.comments
+		if comments == nil {
+			comments = []githubIssueComment{}
+		}
+
+		_ = json.NewEncoder(w).Encode(comments)
+
+		return
+	}
+
+	if r.Method == http.MethodPost && strings.HasPrefix(subPath, "/issues/") &&
+		strings.HasSuffix(subPath, "/comments") {
+		var payload githubCommentRequest
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+
+			return
+		}
+
+		mock.postCount++
+		mock.nextCommentID++
+		created := githubIssueComment{ID: mock.nextCommentID, Body: payload.Body}
+		mock.comments = append(mock.comments, created)
+		mock.commentBodies = append(mock.commentBodies, payload.Body)
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(created)
+
+		return
+	}
+
+	if r.Method == http.MethodPatch && strings.HasPrefix(subPath, "/issues/comments/") {
+		var payload githubCommentRequest
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+
+			return
+		}
+
+		mock.patchCount++
+		idStr := strings.TrimPrefix(subPath, "/issues/comments/")
+
+		for i := range mock.comments {
+			if fmt.Sprintf("%d", mock.comments[i].ID) == idStr {
+				mock.comments[i].Body = payload.Body
+				mock.commentBodies = append(mock.commentBodies, payload.Body)
+				_ = json.NewEncoder(w).Encode(mock.comments[i])
+
+				return
+			}
+		}
+
+		http.NotFound(w, r)
+
+		return
+	}
+
+	http.NotFound(w, r)
+}
+
+func commitOnBranch(
+	t *testing.T,
+	fixture submitFixture,
+	branchName string,
+	create bool,
+	files map[string]string,
+	message string,
+) string {
+	t.Helper()
+
+	if err := fixture.worktree.Checkout(&git.CheckoutOptions{
+		Branch: plumbing.NewBranchReferenceName(branchName),
+		Create: create,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for rel, content := range files {
+		full := filepath.Join(fixture.local, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := fixture.worktree.AddWithOptions(&git.AddOptions{All: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	hash, err := fixture.worktree.Commit(
+		message,
+		&git.CommitOptions{
+			Author: &object.Signature{
+				Name:  "Plan Test",
+				Email: "plan@example.invalid",
+				When:  time.Unix(0, 0),
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return hash.String()
+}
+
+func TestPlanZeroAffectedWithoutExistingCommentMakesNoTerrakubeOrPostCalls(t *testing.T) {
+	fixture := createSubmitFixture(t)
+	prHead := commitOnBranch(
+		t,
+		fixture,
+		testPRFeatureBranch,
+		true,
+		map[string]string{submitTestUnrelatedFile: "docs only change"},
+		"Docs only PR",
+	)
+
+	tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
+	tkServer := httptest.NewTLSServer(tkMock)
+	defer tkServer.Close()
+
+	ghMock := newMockGitHubHTTP()
+	ghServer := httptest.NewServer(ghMock)
+	defer ghServer.Close()
+
+	oidcCalls := 0
+	env := map[string]string{
+		githubRepositoryEnv: submitTestRepoName,
+		githubAuthEnv:       testGitHubToken,
+		githubAPIURLEnv:     ghServer.URL,
+		apiURLEnv:           tkServer.URL + "/api/v1",
+		organizationIDEnv:   submitTestOrgID,
+		templateIDEnv:       submitTestTemplateID,
+		planTemplateIDEnv:   testPlanTemplateID,
+	}
+
+	service := NewService(Dependencies{
+		Environment: func(key string) string { return env[key] },
+		Token: func(_ context.Context, _ string) (string, error) {
+			oidcCalls++
+
+			return testPlanOIDCToken, nil
+		},
+		HTTPClient: tkServer.Client(),
+		Wait:       func(context.Context) error { return nil },
+	})
+
+	err := service.Plan(
+		t.Context(),
+		PlanRequest{
+			Checkout: fixture.local,
+			Base:     fixture.alphaEdit,
+			Head:     prHead,
+			Branch:   testPRFeatureBranch,
+			PRNumber: testPRNumber,
+		},
+	)
+	if err != nil {
+		t.Fatalf("plan docs-only PR: %v", err)
+	}
+
+	if tkMock.requestCount != 0 || oidcCalls != 0 {
+		t.Fatalf("expected zero Terrakube/OIDC calls, got %d/%d", tkMock.requestCount, oidcCalls)
+	}
+
+	if ghMock.postCount != 0 || ghMock.patchCount != 0 {
+		t.Fatalf(
+			"expected zero comment writes, got post=%d patch=%d",
+			ghMock.postCount,
+			ghMock.patchCount,
+		)
+	}
+}
+
+func TestPlanZeroAffectedWithPriorCommentCancelsSupersededAndUpdatesComment(t *testing.T) {
+	fixture := createSubmitFixture(t)
+	prHead := commitOnBranch(
+		t,
+		fixture,
+		testPRFeatureBranch,
+		true,
+		map[string]string{submitTestUnrelatedFile: "reverted opentofu edits"},
+		"Docs only after revert",
+	)
+
+	tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
+	// Superseded active job on alpha for this PR -> must be cancelled.
+	tkMock.addJob(&mockTerrakubeJob{
+		id:          "101",
+		workspaceID: submitTestAlphaWSID,
+		comments:    "pr-42",
+		templateID:  testPlanTemplateID,
+		commitID:    fixture.alphaEdit,
+		statuses:    []reconcile.Status{reconcile.StatusRunning},
+	})
+	// Active job for another PR -> must NOT be cancelled.
+	tkMock.addJob(&mockTerrakubeJob{
+		id:          "102",
+		workspaceID: submitTestAlphaWSID,
+		comments:    "pr-99",
+		templateID:  testPlanTemplateID,
+		commitID:    fixture.alphaEdit,
+		statuses:    []reconcile.Status{reconcile.StatusRunning},
+	})
+	// Active main apply job -> must NOT be cancelled.
+	tkMock.addJob(&mockTerrakubeJob{
+		id:          "103",
+		workspaceID: submitTestAlphaWSID,
+		comments:    jobCommentPrefix + fixture.alphaEdit,
+		templateID:  submitTestTemplateID,
+		commitID:    fixture.alphaEdit,
+		statuses:    []reconcile.Status{reconcile.StatusRunning},
+	})
+
+	tkServer := httptest.NewTLSServer(tkMock)
+	defer tkServer.Close()
+
+	ghMock := newMockGitHubHTTP()
+	ghMock.comments = []githubIssueComment{
+		{ID: 55, Body: planCommentMarker + "\nOld plan output"},
+	}
+	ghServer := httptest.NewServer(ghMock)
+	defer ghServer.Close()
+
+	env := map[string]string{
+		githubRepositoryEnv: submitTestRepoName,
+		githubAuthEnv:       testGitHubToken,
+		githubAPIURLEnv:     ghServer.URL,
+		apiURLEnv:           tkServer.URL + "/api/v1",
+		organizationIDEnv:   submitTestOrgID,
+		templateIDEnv:       submitTestTemplateID,
+		planTemplateIDEnv:   testPlanTemplateID,
+	}
+
+	service := NewService(Dependencies{
+		Environment: func(key string) string { return env[key] },
+		Token: func(_ context.Context, audience string) (string, error) {
+			if audience != planAudience {
+				return "", fmt.Errorf("unexpected audience %s", audience)
+			}
+
+			return testPlanOIDCToken, nil
+		},
+		HTTPClient: tkServer.Client(),
+		Wait:       func(context.Context) error { return nil },
+	})
+
+	err := service.Plan(
+		t.Context(),
+		PlanRequest{
+			Checkout: fixture.local,
+			Base:     fixture.alphaEdit,
+			Head:     prHead,
+			Branch:   testPRFeatureBranch,
+			PRNumber: testPRNumber,
+		},
+	)
+	if err != nil {
+		t.Fatalf("plan reverted PR: %v", err)
+	}
+
+	if !slices.Equal(tkMock.discarded, []string{"101"}) {
+		t.Fatalf("discarded jobs = %v, want [101]", tkMock.discarded)
+	}
+
+	if len(tkMock.submitted) != 0 {
+		t.Fatalf("expected zero submitted jobs, got %d", len(tkMock.submitted))
+	}
+
+	if ghMock.patchCount != 1 || ghMock.postCount != 0 {
+		t.Fatalf(
+			"expected 1 comment patch and 0 posts, got patch=%d post=%d",
+			ghMock.patchCount,
+			ghMock.postCount,
+		)
+	}
+
+	updated := ghMock.comments[0].Body
+	if !strings.Contains(updated, planCommentMarker) ||
+		!strings.Contains(updated, prHead[:7]) ||
+		!strings.Contains(updated, "zero enrolled workspaces") {
+		t.Fatalf("unexpected updated comment:\n%s", updated)
+	}
+}
+
+func TestPlanCancelsSupersededReusesMatchingUsesMergeBaseAndRendersCleanDiff(t *testing.T) {
+	fixture := createSubmitFixture(t)
+	// Branch PR off fixture.betaEdit, edit ONLY alpha.
+	if err := fixture.worktree.Checkout(&git.CheckoutOptions{
+		Hash: plumbing.NewHash(fixture.betaEdit),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	prHead := commitOnBranch(
+		t,
+		fixture,
+		testPRFeatureBranch,
+		true,
+		map[string]string{submitTestAlphaRootHCL: `locals { tag = "pr-change" }`},
+		"PR edits alpha",
+	)
+	// Advance main on beta AFTER the PR branched off, so MergeBase(mainTip, prHead) == betaEdit
+	// and beta is NOT considered affected by the PR!
+	mainTip := commitOnBranch(
+		t,
+		fixture,
+		"main",
+		false,
+		map[string]string{submitTestBetaRootHCL: `locals { version = 999 }`},
+		"Main moves forward on beta",
+	)
+	if err := fixture.origin.PushContext(
+		t.Context(),
+		&git.PushOptions{RefSpecs: []config.RefSpec{submitTestMainRef}},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
+	// Superseded active job on beta from an earlier PR commit -> must be cancelled.
+	tkMock.addJob(&mockTerrakubeJob{
+		id:          "201",
+		workspaceID: submitTestBetaWSID,
+		comments:    "pr-42",
+		templateID:  testPlanTemplateID,
+		commitID:    fixture.betaEdit,
+		statuses:    []reconcile.Status{reconcile.StatusQueue},
+	})
+	// Cancelled job for current headSHA on alpha -> must NOT be reused, fresh job submitted.
+	tkMock.addJob(&mockTerrakubeJob{
+		id:          "202",
+		workspaceID: submitTestAlphaWSID,
+		comments:    "pr-42",
+		templateID:  testPlanTemplateID,
+		commitID:    prHead,
+		statuses:    []reconcile.Status{reconcile.StatusCancelled},
+	})
+	tkMock.onSubmit = func(job *mockTerrakubeJob) {
+		job.statuses = []reconcile.Status{
+			reconcile.StatusPending,
+			reconcile.StatusRunning,
+			reconcile.StatusCompleted,
+		}
+		job.stepOutputs = map[string]string{
+			testPlanStepUUID: "\x1b[32mInitializing the backend...\x1b[0m\n" +
+				"Refreshing state...\n" +
+				"\x1b[1mOpenTofu will perform the following actions:\x1b[0m\n" +
+				"  + resource \"null_resource\" \"alpha\" {}\n" +
+				"\x1b[32mPlan: 1 to add, 0 to change, 0 to destroy.\x1b[0m\n",
+		}
+	}
+
+	tkServer := httptest.NewTLSServer(tkMock)
+	defer tkServer.Close()
+
+	ghMock := newMockGitHubHTTP()
+	ghServer := httptest.NewServer(ghMock)
+	defer ghServer.Close()
+
+	env := map[string]string{
+		githubRepositoryEnv: submitTestRepoName,
+		githubAuthEnv:       testGitHubToken,
+		githubAPIURLEnv:     ghServer.URL,
+		apiURLEnv:           tkServer.URL + "/api/v1",
+		organizationIDEnv:   submitTestOrgID,
+		templateIDEnv:       submitTestTemplateID,
+		planTemplateIDEnv:   testPlanTemplateID,
+		dashboardURLEnv:     testDashboardURL,
+	}
+
+	waitCalls := 0
+	service := NewService(Dependencies{
+		Environment: func(key string) string { return env[key] },
+		Token: func(_ context.Context, audience string) (string, error) {
+			if audience != planAudience {
+				return "", fmt.Errorf("unexpected audience %s", audience)
+			}
+
+			return testPlanOIDCToken, nil
+		},
+		HTTPClient: tkServer.Client(),
+		Wait: func(context.Context) error {
+			waitCalls++
+
+			return nil
+		},
+	})
+
+	err := service.Plan(
+		t.Context(),
+		PlanRequest{
+			Checkout: fixture.local,
+			Base:     mainTip,
+			Head:     prHead,
+			Branch:   testPRFeatureBranch,
+			PRNumber: testPRNumber,
+		},
+	)
+	if err != nil {
+		t.Fatalf("plan PR: %v", err)
+	}
+
+	if !slices.Equal(tkMock.discarded, []string{"201"}) {
+		t.Fatalf("discarded = %v, want [201]", tkMock.discarded)
+	}
+
+	if len(tkMock.submitted) != 1 {
+		t.Fatalf("submitted count = %d, want 1", len(tkMock.submitted))
+	}
+
+	sub := tkMock.submitted[0]
+	if sub.workspaceID != submitTestAlphaWSID || sub.overrideBranch != testPRFeatureBranch ||
+		sub.commitID != prHead || sub.comments != "pr-42" || sub.templateID != testPlanTemplateID {
+		t.Fatalf("unexpected submitted plan job: %+v", sub)
+	}
+
+	if waitCalls < 2 {
+		t.Fatalf("expected at least 2 poll waits, got %d", waitCalls)
+	}
+
+	if ghMock.postCount != 1 || ghMock.patchCount != 1 {
+		t.Fatalf(
+			"expected 1 post + 1 patch, got post=%d patch=%d",
+			ghMock.postCount,
+			ghMock.patchCount,
+		)
+	}
+
+	finalBody := ghMock.comments[0].Body
+
+	for _, want := range []string{
+		planCommentMarker,
+		"| `alpha` | Plan: 1 to add, 0 to change, 0 to destroy. |",
+		testDashboardURL + "/organizations/" + submitTestOrgID + "/workspaces/" + submitTestAlphaWSID + "/runs/" + sub.id,
+		"<details>",
+		"OpenTofu will perform the following actions:",
+		`+ resource "null_resource" "alpha" {}`,
+	} {
+		if !strings.Contains(finalBody, want) {
+			t.Fatalf("final comment missing %q:\n%s", want, finalBody)
+		}
+	}
+
+	for _, unwanted := range []string{
+		"\x1b[",
+		"Initializing the backend",
+		"Refreshing state",
+		"`beta`",
+	} {
+		if strings.Contains(finalBody, unwanted) {
+			t.Fatalf("final comment unexpectedly contains %q:\n%s", unwanted, finalBody)
+		}
+	}
+}
+
+func TestPlanReusesExistingActiveJobForHeadCommit(t *testing.T) {
+	fixture := createSubmitFixture(t)
+	prHead := commitOnBranch(
+		t,
+		fixture,
+		testPRFeatureBranch,
+		true,
+		map[string]string{submitTestAlphaRootHCL: `locals { tag = "reuse-test" }`},
+		"PR edits alpha",
+	)
+
+	tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
+	tkMock.addJob(&mockTerrakubeJob{
+		id:          "405",
+		workspaceID: submitTestAlphaWSID,
+		comments:    "pr-42",
+		templateID:  testPlanTemplateID,
+		commitID:    prHead,
+		statuses:    []reconcile.Status{reconcile.StatusNoChanges},
+		steps:       []jobStep{{ID: testPlanStepUUID, Name: "Plan", Status: "completed"}},
+		stepOutputs: map[string]string{
+			testPlanStepUUID: "No changes. Your infrastructure matches the configuration.",
+		},
+	})
+
+	tkServer := httptest.NewTLSServer(tkMock)
+	defer tkServer.Close()
+
+	ghMock := newMockGitHubHTTP()
+	ghServer := httptest.NewServer(ghMock)
+	defer ghServer.Close()
+
+	env := map[string]string{
+		githubRepositoryEnv: submitTestRepoName,
+		githubAuthEnv:       testGitHubToken,
+		githubAPIURLEnv:     ghServer.URL,
+		apiURLEnv:           tkServer.URL + "/api/v1",
+		organizationIDEnv:   submitTestOrgID,
+		templateIDEnv:       submitTestTemplateID,
+		planTemplateIDEnv:   testPlanTemplateID,
+	}
+
+	service := NewService(Dependencies{
+		Environment: func(key string) string { return env[key] },
+		Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
+		HTTPClient:  tkServer.Client(),
+		Wait: func(context.Context) error {
+			return errors.New("should not wait for already terminal job")
+		},
+	})
+
+	err := service.Plan(
+		t.Context(),
+		PlanRequest{
+			Checkout: fixture.local,
+			Base:     fixture.alphaEdit,
+			Head:     prHead,
+			Branch:   testPRFeatureBranch,
+			PRNumber: testPRNumber,
+		},
+	)
+	if err != nil {
+		t.Fatalf("plan reuse existing job: %v", err)
+	}
+
+	if len(tkMock.submitted) != 0 || len(tkMock.discarded) != 0 {
+		t.Fatalf(
+			"expected reuse without submit/discard, got sub=%d disc=%d",
+			len(tkMock.submitted),
+			len(tkMock.discarded),
+		)
+	}
+
+	if !strings.Contains(ghMock.comments[0].Body, "| `alpha` | No changes | Run #405 |") {
+		t.Fatalf("unexpected comment body:\n%s", ghMock.comments[0].Body)
+	}
+}
+
+func TestPlanReturnsErrorAfterUpdatingCommentOnFailureAndTruncatesHugeOutput(t *testing.T) {
+	fixture := createSubmitFixture(t)
+	prHead := commitOnBranch(
+		t,
+		fixture,
+		testPRFeatureBranch,
+		true,
+		map[string]string{submitTestAlphaRootHCL: `locals { broken = true }`},
+		"Broken alpha edit",
+	)
+
+	tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
+	tkMock.onSubmit = func(job *mockTerrakubeJob) {
+		job.statuses = []reconcile.Status{reconcile.StatusPending, reconcile.StatusFailed}
+		job.stepOutputs = map[string]string{
+			testPlanStepUUID: "Initializing...\nError: invalid attribute\n" +
+				strings.Repeat("very verbose diagnostic line\n", 4000),
+		}
+	}
+
+	tkServer := httptest.NewTLSServer(tkMock)
+	defer tkServer.Close()
+
+	ghMock := newMockGitHubHTTP()
+	ghServer := httptest.NewServer(ghMock)
+	defer ghServer.Close()
+
+	env := map[string]string{
+		githubRepositoryEnv: submitTestRepoName,
+		githubAuthEnv:       testGitHubToken,
+		githubAPIURLEnv:     ghServer.URL,
+		apiURLEnv:           tkServer.URL + "/api/v1",
+		organizationIDEnv:   submitTestOrgID,
+		templateIDEnv:       submitTestTemplateID,
+		planTemplateIDEnv:   testPlanTemplateID,
+	}
+
+	service := NewService(Dependencies{
+		Environment: func(key string) string { return env[key] },
+		Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
+		HTTPClient:  tkServer.Client(),
+		Wait:        func(context.Context) error { return nil },
+	})
+
+	err := service.Plan(
+		t.Context(),
+		PlanRequest{
+			Checkout: fixture.local,
+			Base:     fixture.alphaEdit,
+			Head:     prHead,
+			Branch:   testPRFeatureBranch,
+			PRNumber: testPRNumber,
+		},
+	)
+	if !errors.Is(err, errTerrakubeRunFailed) {
+		t.Fatalf("failed plan returned %v, want %v", err, errTerrakubeRunFailed)
+	}
+
+	if len(ghMock.comments) != 1 {
+		t.Fatalf("expected sticky comment to be created and updated before error")
+	}
+
+	body := ghMock.comments[0].Body
+	if len(body) >= testMaxCommentCeiling {
+		t.Fatalf("comment size %d exceeds cap %d", len(body), testMaxCommentCeiling)
+	}
+
+	if !strings.Contains(body, "| `alpha` | Failed |") ||
+		!strings.Contains(body, "Error: invalid attribute") ||
+		!strings.Contains(body, "output truncated") {
+		t.Fatalf("unexpected failed/truncated comment:\n%s", body[:min(len(body), 1000)])
+	}
+}
+
+func TestSubmitCommentPRPollsAppliesFallsBackToPlanAndHandlesFailure(t *testing.T) {
+	t.Run(
+		"success and noChanges fallback to plan output",
+		func(t *testing.T) {
+			fixture := createSubmitFixture(t)
+			mergedCommit := commitOnBranch(
+				t,
+				fixture,
+				"main",
+				false,
+				map[string]string{
+					submitTestAlphaRootHCL: `locals { tag = "applied" }`,
+					submitTestBetaRootHCL:  `locals { version = 42 }`,
+				},
+				"Merge PR #77",
+			)
+			if err := fixture.origin.PushContext(
+				t.Context(),
+				&git.PushOptions{RefSpecs: []config.RefSpec{submitTestMainRef}},
+			); err != nil {
+				t.Fatal(err)
+			}
+
+			tkMock := newMockTerrakubeHTTP(testDeployOIDCToken)
+			tkMock.onSubmit = func(job *mockTerrakubeJob) {
+				if job.workspaceID == submitTestAlphaWSID {
+					job.statuses = []reconcile.Status{
+						reconcile.StatusPending,
+						reconcile.StatusCompleted,
+					}
+					job.steps = []jobStep{
+						{ID: testPlanStepUUID, Name: "Plan", Status: "completed"},
+						{ID: testApplyStepUUID, Name: "Apply", Status: "completed"},
+					}
+					job.stepOutputs = map[string]string{
+						testPlanStepUUID: "Plan: 1 to add, 0 to change, 0 to destroy.",
+						testApplyStepUUID: "Initializing...\n" +
+							"\x1b[32mnull_resource.alpha: Creating...\x1b[0m\n" +
+							"Apply complete! Resources: 1 added, 0 changed, 0 destroyed.\n",
+					}
+
+					return
+				}
+
+				job.statuses = []reconcile.Status{
+					reconcile.StatusPending,
+					reconcile.StatusNoChanges,
+				}
+				job.steps = []jobStep{
+					{ID: testPlanStepUUID, Name: "Plan", Status: "completed"},
+					{ID: testApplyStepUUID, Name: "Apply", Status: stepStatusNotExecuted},
+				}
+				job.stepOutputs = map[string]string{
+					testPlanStepUUID: "Refreshing...\nNo changes. Infrastructure is up-to-date.\n",
+				}
+			}
+
+			tkServer := httptest.NewTLSServer(tkMock)
+			defer tkServer.Close()
+
+			mergedAt := "2026-12-12T00:00:00Z"
+			ghMock := newMockGitHubHTTP()
+			ghMock.pullsBySHA[mergedCommit] = []githubPullRequest{
+				{
+					Number:         76,
+					State:          "closed",
+					MergedAt:       &mergedAt,
+					MergeCommitSHA: fixture.alphaEdit,
+				},
+				{Number: 77, State: "closed", MergedAt: &mergedAt, MergeCommitSHA: mergedCommit},
+			}
+			ghServer := httptest.NewServer(ghMock)
+			defer ghServer.Close()
+
+			env := map[string]string{
+				githubRepositoryEnv: submitTestRepoName,
+				githubAuthEnv:       testGitHubToken,
+				githubAPIURLEnv:     ghServer.URL,
+				apiURLEnv:           tkServer.URL + "/api/v1",
+				organizationIDEnv:   submitTestOrgID,
+				templateIDEnv:       submitTestTemplateID,
+				dashboardURLEnv:     testDashboardURL,
+				commentPREnv:        "true",
+			}
+
+			service := NewService(Dependencies{
+				Environment: func(key string) string { return env[key] },
+				Token: func(_ context.Context, audience string) (string, error) {
+					if audience != deploymentAudience {
+						return "", fmt.Errorf("unexpected audience %s", audience)
+					}
+
+					return testDeployOIDCToken, nil
+				},
+				HTTPClient: tkServer.Client(),
+				Wait:       func(context.Context) error { return nil },
+			})
+
+			if err := service.Submit(
+				t.Context(),
+				fixture.local,
+				mergedCommit,
+				mergedCommit,
+			); err != nil {
+				t.Fatalf("submit with comment-pr: %v", err)
+			}
+
+			if ghMock.postCount != 1 || ghMock.patchCount != 1 {
+				t.Fatalf(
+					"expected 1 post + 1 patch, got post=%d patch=%d",
+					ghMock.postCount,
+					ghMock.patchCount,
+				)
+			}
+
+			body := ghMock.comments[0].Body
+
+			for _, want := range []string{
+				applyCommentMarker,
+				"| `alpha` | Apply complete! Resources: 1 added, 0 changed, 0 destroyed. |",
+				"| `beta` | No changes |",
+				"No changes. Infrastructure is up-to-date.",
+				testDashboardURL + "/organizations/" + submitTestOrgID + "/workspaces/" + submitTestAlphaWSID + "/runs/",
+			} {
+				if !strings.Contains(body, want) {
+					t.Fatalf("apply comment missing %q:\n%s", want, body)
+				}
+			}
+		},
+	)
+
+	t.Run(
+		"no associated merged PR skips commenting gracefully",
+		func(t *testing.T) {
+			fixture := createSubmitFixture(t)
+			tkMock := newMockTerrakubeHTTP(testDeployOIDCToken)
+			tkServer := httptest.NewTLSServer(tkMock)
+			defer tkServer.Close()
+
+			ghMock := newMockGitHubHTTP()
+			ghServer := httptest.NewServer(ghMock)
+			defer ghServer.Close()
+
+			env := map[string]string{
+				githubRepositoryEnv: submitTestRepoName,
+				githubAuthEnv:       testGitHubToken,
+				githubAPIURLEnv:     ghServer.URL,
+				apiURLEnv:           tkServer.URL + "/api/v1",
+				organizationIDEnv:   submitTestOrgID,
+				templateIDEnv:       submitTestTemplateID,
+			}
+
+			service := NewService(Dependencies{
+				Environment: func(key string) string { return env[key] },
+				Token:       func(context.Context, string) (string, error) { return testDeployOIDCToken, nil },
+				HTTPClient:  tkServer.Client(),
+				Wait: func(context.Context) error {
+					return errors.New("should not poll when no PR found")
+				},
+			})
+
+			ctx := WithCommentPR(t.Context(), true)
+			if err := service.Submit(
+				ctx,
+				fixture.local,
+				fixture.betaEdit,
+				fixture.betaEdit,
+			); err != nil {
+				t.Fatalf("submit without merged PR: %v", err)
+			}
+
+			if ghMock.postCount != 0 || ghMock.patchCount != 0 {
+				t.Fatalf("expected zero comment writes when no merged PR found")
+			}
+		},
+	)
+
+	t.Run(
+		"failed apply updates comment before returning error",
+		func(t *testing.T) {
+			fixture := createSubmitFixture(t)
+			tkMock := newMockTerrakubeHTTP(testDeployOIDCToken)
+			tkMock.onSubmit = func(job *mockTerrakubeJob) {
+				job.statuses = []reconcile.Status{reconcile.StatusPending, reconcile.StatusFailed}
+				job.steps = []jobStep{
+					{ID: testPlanStepUUID, Name: "Plan", Status: "completed"},
+					{ID: testApplyStepUUID, Name: "Apply", Status: "failed"},
+				}
+				job.stepOutputs = map[string]string{
+					testApplyStepUUID: "Error: provider rejected resource creation",
+				}
+			}
+
+			tkServer := httptest.NewTLSServer(tkMock)
+			defer tkServer.Close()
+
+			mergedAt := "2026-12-12T00:00:00Z"
+			ghMock := newMockGitHubHTTP()
+			ghMock.pullsBySHA[fixture.betaEdit] = []githubPullRequest{
+				{
+					Number:         88,
+					State:          "closed",
+					MergedAt:       &mergedAt,
+					MergeCommitSHA: fixture.betaEdit,
+				},
+			}
+			ghServer := httptest.NewServer(ghMock)
+			defer ghServer.Close()
+
+			env := map[string]string{
+				githubRepositoryEnv: submitTestRepoName,
+				githubAuthEnv:       testGitHubToken,
+				githubAPIURLEnv:     ghServer.URL,
+				apiURLEnv:           tkServer.URL + "/api/v1",
+				organizationIDEnv:   submitTestOrgID,
+				templateIDEnv:       submitTestTemplateID,
+				commentPREnv:        "true",
+			}
+
+			service := NewService(Dependencies{
+				Environment: func(key string) string { return env[key] },
+				Token:       func(context.Context, string) (string, error) { return testDeployOIDCToken, nil },
+				HTTPClient:  tkServer.Client(),
+				Wait:        func(context.Context) error { return nil },
+			})
+
+			err := service.Submit(t.Context(), fixture.local, fixture.betaEdit, fixture.betaEdit)
+			if !errors.Is(err, errTerrakubeRunFailed) {
+				t.Fatalf("failed apply returned %v, want %v", err, errTerrakubeRunFailed)
+			}
+
+			if len(ghMock.comments) != 1 ||
+				!strings.Contains(ghMock.comments[0].Body, "| `beta` | Failed |") ||
+				!strings.Contains(
+					ghMock.comments[0].Body,
+					"Error: provider rejected resource creation",
+				) {
+				t.Fatalf("expected failed apply comment before error, got %+v", ghMock.comments)
+			}
+		},
+	)
+}

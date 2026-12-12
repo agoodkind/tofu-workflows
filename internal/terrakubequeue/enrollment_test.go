@@ -123,10 +123,13 @@ func TestEnrollmentTerrakubeConfigValidation(t *testing.T) {
 	enabled := true
 	validOrgID := "7efc00c8-a0b2-457b-bc78-61cf48a59871"
 	validTemplateID := "c257b944-b2ab-4ab7-b089-29451055ae75"
+	validPlanTemplateID := "d368ca55-c3bc-4bc8-a190-30562166bf86"
 	validWorkspaceID := "11111111-1111-4000-8000-111111111111"
 
 	rawValid := `{"version":1,"terrakube":{"api_url":"https://terrakube.example.invalid/api/v1","organization_id":"` +
 		validOrgID + `","template_id":"` + validTemplateID +
+		`","dashboard_url":"https://dashboard.example.invalid","plan_template_id":"` +
+		validPlanTemplateID +
 		`"},"apps":[{"name":"configs","repository":"org/configs","deployments":[{"name":"alpha","root":"opentofu/alpha","workspace_id":"` +
 		validWorkspaceID + `","enabled":true,"shared_inputs":[]}]}]}`
 
@@ -139,7 +142,9 @@ func TestEnrollmentTerrakubeConfigValidation(t *testing.T) {
 	if decoded.Terrakube == nil ||
 		decoded.Terrakube.APIURL != "https://terrakube.example.invalid/api/v1" ||
 		decoded.Terrakube.OrganizationID != validOrgID ||
-		decoded.Terrakube.TemplateID != validTemplateID {
+		decoded.Terrakube.TemplateID != validTemplateID ||
+		decoded.Terrakube.DashboardURL != "https://dashboard.example.invalid" ||
+		decoded.Terrakube.PlanTemplateID != validPlanTemplateID {
 		t.Fatalf("decoded terrakube config = %+v", decoded.Terrakube)
 	}
 
@@ -260,6 +265,60 @@ func TestEnrollmentTerrakubeConfigValidation(t *testing.T) {
 				APIURL:         "https://terrakube.example.invalid/api/v1",
 				OrganizationID: validOrgID,
 				TemplateID:     strings.ToUpper(validTemplateID),
+			},
+		},
+		{
+			name: "invalid dashboard_url scheme",
+			cfg: TerrakubeConfig{
+				APIURL:         "https://terrakube.example.invalid/api/v1",
+				OrganizationID: validOrgID,
+				TemplateID:     validTemplateID,
+				DashboardURL:   "ftp://dashboard.example.invalid",
+			},
+		},
+		{
+			name: "dashboard_url with query",
+			cfg: TerrakubeConfig{
+				APIURL:         "https://terrakube.example.invalid/api/v1",
+				OrganizationID: validOrgID,
+				TemplateID:     validTemplateID,
+				DashboardURL:   "https://dashboard.example.invalid/?foo=bar",
+			},
+		},
+		{
+			name: "dashboard_url with fragment",
+			cfg: TerrakubeConfig{
+				APIURL:         "https://terrakube.example.invalid/api/v1",
+				OrganizationID: validOrgID,
+				TemplateID:     validTemplateID,
+				DashboardURL:   "https://dashboard.example.invalid/#top",
+			},
+		},
+		{
+			name: "dashboard_url with userinfo",
+			cfg: TerrakubeConfig{
+				APIURL:         "https://terrakube.example.invalid/api/v1",
+				OrganizationID: validOrgID,
+				TemplateID:     validTemplateID,
+				DashboardURL:   "https://user:pass@dashboard.example.invalid",
+			},
+		},
+		{
+			name: "invalid plan_template_id uuid",
+			cfg: TerrakubeConfig{
+				APIURL:         "https://terrakube.example.invalid/api/v1",
+				OrganizationID: validOrgID,
+				TemplateID:     validTemplateID,
+				PlanTemplateID: "not-a-uuid",
+			},
+		},
+		{
+			name: "non-canonical uppercase plan_template_id",
+			cfg: TerrakubeConfig{
+				APIURL:         "https://terrakube.example.invalid/api/v1",
+				OrganizationID: validOrgID,
+				TemplateID:     validTemplateID,
+				PlanTemplateID: strings.ToUpper(validPlanTemplateID),
 			},
 		},
 	} {

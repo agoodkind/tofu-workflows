@@ -26,11 +26,14 @@ const (
 )
 
 type recordingOperations struct {
-	deployArgs     []string
-	matrixCheckout string
-	matrixPreview  bool
-	affectedArgs   []string
-	submitArgs     []string
+	deployArgs         []string
+	matrixCheckout     string
+	matrixPreview      bool
+	affectedArgs       []string
+	submitArgs         []string
+	submitCommentPR    bool
+	submitCommentPRSet bool
+	planRequest        *terrakubequeue.PlanRequest
 }
 
 func (operations *recordingOperations) Deploy(
@@ -67,12 +70,23 @@ func (operations *recordingOperations) Affected(
 }
 
 func (operations *recordingOperations) Submit(
-	_ context.Context,
+	ctx context.Context,
 	checkout string,
 	base string,
 	head string,
 ) error {
 	operations.submitArgs = []string{checkout, base, head}
+	operations.submitCommentPR, operations.submitCommentPRSet = terrakubequeue.CommentPR(ctx)
+
+	return nil
+}
+
+func (operations *recordingOperations) Plan(
+	_ context.Context,
+	request terrakubequeue.PlanRequest,
+) error {
+	copied := request
+	operations.planRequest = &copied
 
 	return nil
 }
@@ -454,4 +468,199 @@ func TestQueueSubmitDeclarativeErrors(t *testing.T) {
 			},
 		)
 	}
+}
+
+func TestQueueSubmitCommentPRFlag(t *testing.T) {
+	operations := &recordingOperations{}
+	_, err := execute(
+		t,
+		operations,
+		submitCommandName,
+		"--comment-pr",
+		testCheckout,
+		testBase,
+		testHead,
+	)
+	if err != nil {
+		t.Fatalf("submit --comment-pr: %v", err)
+	}
+
+	if !operations.submitCommentPRSet || !operations.submitCommentPR {
+		t.Fatalf(
+			"comment-pr context = (%v, %v), want (true, true)",
+			operations.submitCommentPR,
+			operations.submitCommentPRSet,
+		)
+	}
+
+	defaultOps := &recordingOperations{}
+	_, err = execute(t, defaultOps, submitCommandName, testCheckout, testBase, testHead)
+	if err != nil {
+		t.Fatalf("submit default: %v", err)
+	}
+
+	if defaultOps.submitCommentPRSet {
+		t.Fatalf("expected unset comment-pr context override when flag omitted")
+	}
+}
+
+func TestQueuePlanPositionalAndPullRequestEvent(t *testing.T) {
+	baseSHA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	headSHA := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	workspaceDir := filepath.Join(t.TempDir(), "workspace")
+
+	t.Run(
+		"explicit positional arguments",
+		func(t *testing.T) {
+			operations := &recordingOperations{}
+			output, err := execute(
+				t,
+				operations,
+				planCommandName,
+				testCheckout,
+				baseSHA,
+				headSHA,
+				"feat/my-pr",
+				"42",
+			)
+			want := terrakubequeue.PlanRequest{
+				Checkout: testCheckout,
+				Base:     baseSHA,
+				Head:     headSHA,
+				Branch:   "feat/my-pr",
+				PRNumber: 42,
+			}
+			if err != nil || output != "" || operations.planRequest == nil ||
+				*operations.planRequest != want {
+				t.Fatalf(
+					"plan called with %+v (want %+v), output %q, err %v",
+					operations.planRequest,
+					want,
+					output,
+					err,
+				)
+			}
+		},
+	)
+
+	t.Run(
+		"pull_request event payload",
+		func(t *testing.T) {
+			clearSubmitActionEnv(t)
+			t.Setenv(githubWorkspaceEnv, workspaceDir)
+			t.Setenv(checkoutPathEnv, "configs")
+			t.Setenv(githubEventNameEnv, pullRequestEventName)
+			t.Setenv(
+				githubEventPathEnv,
+				writeEventFile(
+					t,
+					`{"pull_request":{"number":107,"base":{"sha":"`+baseSHA+`"},"head":{"sha":"`+headSHA+`","ref":"feat/plan-comment"}}}`,
+				),
+			)
+
+			operations := &recordingOperations{}
+			output, err := execute(t, operations, planCommandName)
+			want := terrakubequeue.PlanRequest{
+				Checkout: filepath.Join(workspaceDir, "configs"),
+				Base:     baseSHA,
+				Head:     headSHA,
+				Branch:   "feat/plan-comment",
+				PRNumber: 107,
+			}
+			if err != nil || output != "" || operations.planRequest == nil ||
+				*operations.planRequest != want {
+				t.Fatalf(
+					"plan called with %+v (want %+v), output %q, err %v",
+					operations.planRequest,
+					want,
+					output,
+					err,
+				)
+			}
+		},
+	)
+
+	t.Run(
+		"plan argument and event errors",
+		func(t *testing.T) {
+			for _, tc := range []struct {
+				name      string
+				args      []string
+				env       map[string]string
+				eventBody string
+				wantErr   error
+			}{
+				{
+					name:    "wrong positional count",
+					args:    []string{planCommandName, testCheckout, baseSHA},
+					wantErr: errPlanArgs,
+				},
+				{
+					name: "invalid pr number",
+					args: []string{
+						planCommandName,
+						testCheckout,
+						baseSHA,
+						headSHA,
+						"feat/x",
+						"0",
+					},
+					wantErr: errInvalidPRNumber,
+				},
+				{
+					name: "unsupported event for plan",
+					args: []string{planCommandName},
+					env: map[string]string{
+						githubWorkspaceEnv: workspaceDir,
+						githubEventNameEnv: pushEventName,
+					},
+					wantErr: errUnsupportedEvent,
+				},
+				{
+					name: "missing event path",
+					args: []string{planCommandName},
+					env: map[string]string{
+						githubWorkspaceEnv: workspaceDir,
+						githubEventNameEnv: pullRequestEventName,
+					},
+					wantErr: errMissingEventPath,
+				},
+				{
+					name: "incomplete pull_request payload",
+					args: []string{planCommandName},
+					env: map[string]string{
+						githubWorkspaceEnv: workspaceDir,
+						githubEventNameEnv: pullRequestEventName,
+					},
+					eventBody: `{"pull_request":{"number":12,"base":{"sha":""},"head":{"sha":"` + headSHA + `","ref":"feat/x"}}}`,
+					wantErr:   errMissingPullRequest,
+				},
+			} {
+				t.Run(
+					tc.name,
+					func(t *testing.T) {
+						clearSubmitActionEnv(t)
+
+						for k, v := range tc.env {
+							t.Setenv(k, v)
+						}
+
+						if tc.eventBody != "" {
+							t.Setenv(githubEventPathEnv, writeEventFile(t, tc.eventBody))
+						}
+
+						operations := &recordingOperations{}
+						_, err := execute(t, operations, tc.args...)
+						if !errors.Is(err, tc.wantErr) {
+							t.Fatalf("got error %v, want %v", err, tc.wantErr)
+						}
+
+						if operations.planRequest != nil {
+							t.Fatalf("plan unexpectedly called with %+v", operations.planRequest)
+						}
+					},
+				)
+			}
+		},
+	)
 }

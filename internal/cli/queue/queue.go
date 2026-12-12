@@ -25,7 +25,7 @@ const (
 // dependencies and the factory's IOStreams.
 //
 // Subcommands cover deployment advancement, matrix listing, change detection,
-// and commit submission.
+// commit submission, and pull request planning.
 //
 // Example: construct the queue command with buffered streams and print help.
 //
