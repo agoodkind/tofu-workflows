@@ -1,6 +1,7 @@
 package terrakubequeue
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,6 +48,7 @@ type mockTerrakubeJob struct {
 	pollIndex      int
 	steps          []jobStep
 	stepOutputs    map[string]string
+	onPoll         func(*mockTerrakubeJob)
 }
 
 func (job *mockTerrakubeJob) currentStatus() reconcile.Status {
@@ -271,6 +273,10 @@ func (mock *mockTerrakubeHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request)
 
 		if job.pollIndex < len(job.statuses)-1 {
 			job.pollIndex++
+		}
+
+		if job.onPoll != nil {
+			job.onPoll(job)
 		}
 
 		_ = json.NewEncoder(w).Encode(envelope[resource]{Data: jobResource(job)})
@@ -1149,7 +1155,7 @@ func TestSubmitCommentPRPollsAppliesFallsBackToPlanAndHandlesFailure(t *testing.
 	)
 
 	t.Run(
-		"no associated merged PR skips commenting gracefully",
+		"no associated merged PR polls and writes summary without PR comments",
 		func(t *testing.T) {
 			fixture := createSubmitFixture(t)
 			tkMock := newMockTerrakubeHTTP(testDeployOIDCToken)
@@ -1160,21 +1166,26 @@ func TestSubmitCommentPRPollsAppliesFallsBackToPlanAndHandlesFailure(t *testing.
 			ghServer := httptest.NewServer(ghMock)
 			defer ghServer.Close()
 
+			summaryFile := filepath.Join(t.TempDir(), "step-summary.md")
 			env := map[string]string{
-				githubRepositoryEnv: submitTestRepoName,
-				githubAuthEnv:       testGitHubToken,
-				githubAPIURLEnv:     ghServer.URL,
-				apiURLEnv:           tkServer.URL + "/api/v1",
-				organizationIDEnv:   submitTestOrgID,
-				templateIDEnv:       submitTestTemplateID,
+				githubRepositoryEnv:  submitTestRepoName,
+				githubAuthEnv:        testGitHubToken,
+				githubAPIURLEnv:      ghServer.URL,
+				apiURLEnv:            tkServer.URL + "/api/v1",
+				organizationIDEnv:    submitTestOrgID,
+				templateIDEnv:        submitTestTemplateID,
+				githubStepSummaryEnv: summaryFile,
 			}
 
+			waitCalls := 0
 			service := NewService(Dependencies{
 				Environment: func(key string) string { return env[key] },
 				Token:       func(context.Context, string) (string, error) { return testDeployOIDCToken, nil },
 				HTTPClient:  tkServer.Client(),
 				Wait: func(context.Context) error {
-					return errors.New("should not poll when no PR found")
+					waitCalls++
+
+					return nil
 				},
 			})
 
@@ -1188,8 +1199,23 @@ func TestSubmitCommentPRPollsAppliesFallsBackToPlanAndHandlesFailure(t *testing.
 				t.Fatalf("submit without merged PR: %v", err)
 			}
 
+			if waitCalls == 0 {
+				t.Fatalf("expected polling even when no merged PR found")
+			}
+
 			if ghMock.postCount != 0 || ghMock.patchCount != 0 {
 				t.Fatalf("expected zero comment writes when no merged PR found")
+			}
+
+			summaryBytes, err := os.ReadFile(summaryFile)
+			if err != nil {
+				t.Fatalf("read step summary: %v", err)
+			}
+
+			summary := string(summaryBytes)
+			if !strings.Contains(summary, applyCommentMarker) ||
+				!strings.Contains(summary, "| `beta` | ✅ No changes |") {
+				t.Fatalf("unexpected step summary without merged PR:\n%s", summary)
 			}
 		},
 	)
@@ -1453,4 +1479,338 @@ func TestGitHubStickyCommentPagination(t *testing.T) {
 	if ghMock.listCommentsReq != 2 {
 		t.Fatalf("expected 2 paginated requests, got %d", ghMock.listCommentsReq)
 	}
+}
+
+func TestPlanStreamsIncrementalLogsAndWritesStepSummary(t *testing.T) {
+	fixture := createSubmitFixture(t)
+	prHead := commitOnBranch(
+		t,
+		fixture,
+		testPRFeatureBranch,
+		true,
+		map[string]string{submitTestAlphaRootHCL: `locals { tag = "stream-test" }`},
+		"PR edits alpha for streaming",
+	)
+
+	tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
+	tkMock.onSubmit = func(job *mockTerrakubeJob) {
+		job.statuses = []reconcile.Status{
+			reconcile.StatusPending,
+			reconcile.StatusRunning,
+			reconcile.StatusRunning,
+			reconcile.StatusCompleted,
+		}
+		job.steps = []jobStep{{ID: testPlanStepUUID, Name: "Plan", Status: stepStatusNotExecuted}}
+		job.stepOutputs = map[string]string{}
+		job.onPoll = func(current *mockTerrakubeJob) {
+			switch current.pollIndex {
+			case 1:
+				current.steps = []jobStep{{ID: testPlanStepUUID, Name: "Plan", Status: "running"}}
+				current.stepOutputs[testPlanStepUUID] = "\x1b[32mInitializing the backend...\x1b[0m\n" +
+					"Refreshing state...\n" +
+					"\x1b[1mOpenTofu will"
+			case 2:
+				current.steps = []jobStep{{ID: testPlanStepUUID, Name: "Plan", Status: "running"}}
+				current.stepOutputs[testPlanStepUUID] = "\x1b[32mInitializing the backend...\x1b[0m\n" +
+					"Refreshing state...\n" +
+					"\x1b[1mOpenTofu will perform the following actions:\x1b[0m\n" +
+					"  + resource \"null_resource\" \"alpha\" {}\n"
+			default:
+				current.steps = []jobStep{{ID: testPlanStepUUID, Name: "Plan", Status: "completed"}}
+				current.stepOutputs[testPlanStepUUID] = "\x1b[32mInitializing the backend...\x1b[0m\n" +
+					"Refreshing state...\n" +
+					"\x1b[1mOpenTofu will perform the following actions:\x1b[0m\n" +
+					"  + resource \"null_resource\" \"alpha\" {}\n" +
+					"\x1b[32mPlan: 1 to add, 0 to change, 0 to destroy.\x1b[0m"
+			}
+		}
+	}
+
+	tkServer := httptest.NewTLSServer(tkMock)
+	defer tkServer.Close()
+
+	ghMock := newMockGitHubHTTP()
+	ghServer := httptest.NewServer(ghMock)
+	defer ghServer.Close()
+
+	summaryFile := filepath.Join(t.TempDir(), "step-summary.md")
+	env := map[string]string{
+		githubRepositoryEnv:  submitTestRepoName,
+		githubAuthEnv:        testGitHubToken,
+		githubAPIURLEnv:      ghServer.URL,
+		apiURLEnv:            tkServer.URL + "/api/v1",
+		organizationIDEnv:    submitTestOrgID,
+		templateIDEnv:        submitTestTemplateID,
+		planTemplateIDEnv:    testPlanTemplateID,
+		dashboardURLEnv:      testDashboardURL,
+		githubStepSummaryEnv: summaryFile,
+	}
+
+	var out bytes.Buffer
+	service := NewService(Dependencies{
+		Environment: func(key string) string { return env[key] },
+		Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
+		HTTPClient:  tkServer.Client(),
+		Wait:        func(context.Context) error { return nil },
+		Output:      &out,
+	})
+
+	err := service.Plan(
+		t.Context(),
+		PlanRequest{
+			Checkout: fixture.local,
+			Base:     fixture.alphaEdit,
+			Head:     prHead,
+			Branch:   testPRFeatureBranch,
+			PRNumber: testPRNumber,
+		},
+	)
+	if err != nil {
+		t.Fatalf("plan with log streaming: %v", err)
+	}
+
+	streamed := out.String()
+	t.Logf("STREAMED_CONSOLE_OUTPUT_START\n%sSTREAMED_CONSOLE_OUTPUT_END", streamed)
+
+	wantStream := "[alpha] Run #301 status: pending (" + testDashboardURL +
+		"/organizations/" + submitTestOrgID + "/workspaces/" + submitTestAlphaWSID + "/runs/301)\n" +
+		"[alpha] Run #301 status: running\n" +
+		"==> [alpha] Run #301 - Plan\n" +
+		"Initializing the backend...\n" +
+		"Refreshing state...\n" +
+		"OpenTofu will perform the following actions:\n" +
+		"  + resource \"null_resource\" \"alpha\" {}\n" +
+		"[alpha] Run #301 status: completed\n" +
+		"Plan: 1 to add, 0 to change, 0 to destroy.\n"
+
+	if streamed != wantStream {
+		t.Fatalf("streamed console output mismatch:\ngot:\n%q\nwant:\n%q", streamed, wantStream)
+	}
+
+	if strings.Contains(streamed, "\x1b[") {
+		t.Fatalf("streamed output unexpectedly contains ANSI escape sequences:\n%q", streamed)
+	}
+
+	summaryBytes, err := os.ReadFile(summaryFile)
+	if err != nil {
+		t.Fatalf("read step summary: %v", err)
+	}
+
+	summary := string(summaryBytes)
+	t.Logf("STEP_SUMMARY_MARKDOWN_START\n%sSTEP_SUMMARY_MARKDOWN_END", summary)
+
+	wantSummary := ghMock.comments[0].Body + "\n"
+	if summary != wantSummary {
+		t.Fatalf("step summary mismatch:\ngot:\n%s\nwant:\n%s", summary, wantSummary)
+	}
+}
+
+func TestPlanStepSummaryEmptyAndFailure(t *testing.T) {
+	t.Run(
+		"empty plan without existing comment writes step summary",
+		func(t *testing.T) {
+			fixture := createSubmitFixture(t)
+			prHead := commitOnBranch(
+				t,
+				fixture,
+				testPRFeatureBranch,
+				true,
+				map[string]string{submitTestUnrelatedFile: "docs only summary"},
+				"Docs only summary PR",
+			)
+
+			tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
+			tkServer := httptest.NewTLSServer(tkMock)
+			defer tkServer.Close()
+
+			ghMock := newMockGitHubHTTP()
+			ghServer := httptest.NewServer(ghMock)
+			defer ghServer.Close()
+
+			summaryFile := filepath.Join(t.TempDir(), "empty-summary.md")
+			env := map[string]string{
+				githubRepositoryEnv:  submitTestRepoName,
+				githubAuthEnv:        testGitHubToken,
+				githubAPIURLEnv:      ghServer.URL,
+				apiURLEnv:            tkServer.URL + "/api/v1",
+				organizationIDEnv:    submitTestOrgID,
+				templateIDEnv:        submitTestTemplateID,
+				planTemplateIDEnv:    testPlanTemplateID,
+				githubStepSummaryEnv: summaryFile,
+			}
+
+			service := NewService(Dependencies{
+				Environment: func(key string) string { return env[key] },
+				Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
+				HTTPClient:  tkServer.Client(),
+				Wait:        func(context.Context) error { return nil },
+			})
+
+			if err := service.Plan(
+				t.Context(),
+				PlanRequest{
+					Checkout: fixture.local,
+					Base:     fixture.alphaEdit,
+					Head:     prHead,
+					Branch:   testPRFeatureBranch,
+					PRNumber: testPRNumber,
+				},
+			); err != nil {
+				t.Fatalf("empty plan: %v", err)
+			}
+
+			summaryBytes, err := os.ReadFile(summaryFile)
+			if err != nil {
+				t.Fatalf("read empty plan summary: %v", err)
+			}
+
+			summary := string(summaryBytes)
+			if !strings.Contains(summary, planCommentMarker) ||
+				!strings.Contains(summary, "zero enrolled workspaces") {
+				t.Fatalf("unexpected empty plan summary:\n%s", summary)
+			}
+		},
+	)
+
+	t.Run(
+		"empty plan with existing comment writes step summary",
+		func(t *testing.T) {
+			fixture := createSubmitFixture(t)
+			prHead := commitOnBranch(
+				t,
+				fixture,
+				testPRFeatureBranch,
+				true,
+				map[string]string{submitTestUnrelatedFile: "reverted for summary"},
+				"Reverted PR",
+			)
+
+			tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
+			tkServer := httptest.NewTLSServer(tkMock)
+			defer tkServer.Close()
+
+			ghMock := newMockGitHubHTTP()
+			ghMock.comments = []mockGitHubComment{
+				{ID: 77, Body: planCommentMarker + "\nPrevious plan"},
+			}
+			ghServer := httptest.NewServer(ghMock)
+			defer ghServer.Close()
+
+			summaryFile := filepath.Join(t.TempDir(), "empty-existing-summary.md")
+			env := map[string]string{
+				githubRepositoryEnv:  submitTestRepoName,
+				githubAuthEnv:        testGitHubToken,
+				githubAPIURLEnv:      ghServer.URL,
+				apiURLEnv:            tkServer.URL + "/api/v1",
+				organizationIDEnv:    submitTestOrgID,
+				templateIDEnv:        submitTestTemplateID,
+				planTemplateIDEnv:    testPlanTemplateID,
+				githubStepSummaryEnv: summaryFile,
+			}
+
+			service := NewService(Dependencies{
+				Environment: func(key string) string { return env[key] },
+				Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
+				HTTPClient:  tkServer.Client(),
+				Wait:        func(context.Context) error { return nil },
+			})
+
+			if err := service.Plan(
+				t.Context(),
+				PlanRequest{
+					Checkout: fixture.local,
+					Base:     fixture.alphaEdit,
+					Head:     prHead,
+					Branch:   testPRFeatureBranch,
+					PRNumber: testPRNumber,
+				},
+			); err != nil {
+				t.Fatalf("empty plan with existing comment: %v", err)
+			}
+
+			summaryBytes, err := os.ReadFile(summaryFile)
+			if err != nil {
+				t.Fatalf("read empty plan summary: %v", err)
+			}
+
+			summary := string(summaryBytes)
+			if !strings.Contains(summary, planCommentMarker) ||
+				!strings.Contains(summary, "zero enrolled workspaces") {
+				t.Fatalf("unexpected empty plan summary:\n%s", summary)
+			}
+		},
+	)
+
+	t.Run(
+		"failing plan writes step summary before returning error",
+		func(t *testing.T) {
+			fixture := createSubmitFixture(t)
+			prHead := commitOnBranch(
+				t,
+				fixture,
+				testPRFeatureBranch,
+				true,
+				map[string]string{submitTestAlphaRootHCL: `locals { invalid = true }`},
+				"Failing alpha plan",
+			)
+
+			tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
+			tkMock.onSubmit = func(job *mockTerrakubeJob) {
+				job.statuses = []reconcile.Status{reconcile.StatusPending, reconcile.StatusFailed}
+				job.stepOutputs = map[string]string{
+					testPlanStepUUID: "Error: invalid configuration\n",
+				}
+			}
+			tkServer := httptest.NewTLSServer(tkMock)
+			defer tkServer.Close()
+
+			ghMock := newMockGitHubHTTP()
+			ghServer := httptest.NewServer(ghMock)
+			defer ghServer.Close()
+
+			summaryFile := filepath.Join(t.TempDir(), "failed-summary.md")
+			env := map[string]string{
+				githubRepositoryEnv:  submitTestRepoName,
+				githubAuthEnv:        testGitHubToken,
+				githubAPIURLEnv:      ghServer.URL,
+				apiURLEnv:            tkServer.URL + "/api/v1",
+				organizationIDEnv:    submitTestOrgID,
+				templateIDEnv:        submitTestTemplateID,
+				planTemplateIDEnv:    testPlanTemplateID,
+				githubStepSummaryEnv: summaryFile,
+			}
+
+			service := NewService(Dependencies{
+				Environment: func(key string) string { return env[key] },
+				Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
+				HTTPClient:  tkServer.Client(),
+				Wait:        func(context.Context) error { return nil },
+			})
+
+			err := service.Plan(
+				t.Context(),
+				PlanRequest{
+					Checkout: fixture.local,
+					Base:     fixture.alphaEdit,
+					Head:     prHead,
+					Branch:   testPRFeatureBranch,
+					PRNumber: testPRNumber,
+				},
+			)
+			if !errors.Is(err, errTerrakubeRunFailed) {
+				t.Fatalf("failed plan returned %v, want %v", err, errTerrakubeRunFailed)
+			}
+
+			summaryBytes, readErr := os.ReadFile(summaryFile)
+			if readErr != nil {
+				t.Fatalf("read failed plan summary: %v", readErr)
+			}
+
+			summary := string(summaryBytes)
+			if !strings.Contains(summary, "| `alpha` | ❌ Failed |") ||
+				!strings.Contains(summary, "Error: invalid configuration") {
+				t.Fatalf("unexpected failed plan summary:\n%s", summary)
+			}
+		},
+	)
 }

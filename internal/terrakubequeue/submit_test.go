@@ -1,12 +1,14 @@
 package terrakubequeue
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -574,6 +577,206 @@ func TestSubmitRejectsMissingTerrakubeConfigOrRepository(t *testing.T) {
 			err := service.Submit(t.Context(), fixture.local, fixture.betaEdit, fixture.betaEdit)
 			if !errors.Is(err, errAPIURL) {
 				t.Fatalf("missing API settings returned %v, want %v", err, errAPIURL)
+			}
+		},
+	)
+}
+
+func TestSubmitStreamsApplyLogsAndWritesStepSummary(t *testing.T) {
+	t.Run(
+		"with merged PR streams Plan and Apply steps and writes summary",
+		func(t *testing.T) {
+			fixture := createSubmitFixture(t)
+			tkMock := newMockTerrakubeHTTP(testDeployOIDCToken)
+			tkMock.onSubmit = func(job *mockTerrakubeJob) {
+				job.statuses = []reconcile.Status{
+					reconcile.StatusPending,
+					reconcile.StatusRunning,
+					reconcile.StatusRunning,
+					reconcile.StatusCompleted,
+				}
+				job.steps = []jobStep{
+					{ID: testPlanStepUUID, Name: "Plan", Status: stepStatusNotExecuted},
+					{ID: testApplyStepUUID, Name: "Apply", Status: stepStatusNotExecuted},
+				}
+				job.stepOutputs = map[string]string{}
+				job.onPoll = func(current *mockTerrakubeJob) {
+					switch current.pollIndex {
+					case 1:
+						current.steps = []jobStep{
+							{ID: testPlanStepUUID, Name: "Plan", Status: "completed"},
+							{ID: testApplyStepUUID, Name: "Apply", Status: "running"},
+						}
+						current.stepOutputs[testPlanStepUUID] = "Plan: 1 to add, 0 to change, 0 to destroy.\n"
+						current.stepOutputs[testApplyStepUUID] = "\x1b[32mnull_resource.beta: Creating...\x1b[0m\n"
+					case 2:
+						current.steps = []jobStep{
+							{ID: testPlanStepUUID, Name: "Plan", Status: "completed"},
+							{ID: testApplyStepUUID, Name: "Apply", Status: "running"},
+						}
+						current.stepOutputs[testPlanStepUUID] = "Plan: 1 to add, 0 to change, 0 to destroy.\n"
+						current.stepOutputs[testApplyStepUUID] = "\x1b[32mnull_resource.beta: Creating...\x1b[0m\n" +
+							"\x1b[32mnull_resource.beta: Creation complete after 1s\x1b[0m\n"
+					default:
+						current.steps = []jobStep{
+							{ID: testPlanStepUUID, Name: "Plan", Status: "completed"},
+							{ID: testApplyStepUUID, Name: "Apply", Status: "completed"},
+						}
+						current.stepOutputs[testPlanStepUUID] = "Plan: 1 to add, 0 to change, 0 to destroy.\n"
+						current.stepOutputs[testApplyStepUUID] = "\x1b[32mnull_resource.beta: Creating...\x1b[0m\n" +
+							"\x1b[32mnull_resource.beta: Creation complete after 1s\x1b[0m\n" +
+							"Apply complete! Resources: 1 added, 0 changed, 0 destroyed."
+					}
+				}
+			}
+
+			tkServer := httptest.NewTLSServer(tkMock)
+			defer tkServer.Close()
+
+			mergedAt := "2026-12-14T00:00:00Z"
+			ghMock := newMockGitHubHTTP()
+			ghMock.pullsBySHA[fixture.betaEdit] = []mockGitHubPull{
+				{
+					Number:         91,
+					State:          "closed",
+					MergedAt:       &mergedAt,
+					MergeCommitSHA: fixture.betaEdit,
+				},
+			}
+			ghServer := httptest.NewServer(ghMock)
+			defer ghServer.Close()
+
+			summaryFile := filepath.Join(t.TempDir(), "apply-pr-summary.md")
+			env := map[string]string{
+				githubRepositoryEnv:  submitTestRepoName,
+				githubAuthEnv:        testGitHubToken,
+				githubAPIURLEnv:      ghServer.URL,
+				apiURLEnv:            tkServer.URL + "/api/v1",
+				organizationIDEnv:    submitTestOrgID,
+				templateIDEnv:        submitTestTemplateID,
+				dashboardURLEnv:      testDashboardURL,
+				commentPREnv:         "true",
+				githubStepSummaryEnv: summaryFile,
+			}
+
+			var out bytes.Buffer
+			service := NewService(Dependencies{
+				Environment: func(key string) string { return env[key] },
+				Token:       func(context.Context, string) (string, error) { return testDeployOIDCToken, nil },
+				HTTPClient:  tkServer.Client(),
+				Wait:        func(context.Context) error { return nil },
+				Output:      &out,
+			})
+
+			if err := service.Submit(
+				t.Context(),
+				fixture.local,
+				fixture.betaEdit,
+				fixture.betaEdit,
+			); err != nil {
+				t.Fatalf("submit with merged PR streaming: %v", err)
+			}
+
+			streamed := out.String()
+			wantStream := "[beta] Run #301 status: pending (" + testDashboardURL +
+				"/organizations/" + submitTestOrgID + "/workspaces/" + submitTestBetaWSID + "/runs/301)\n" +
+				"[beta] Run #301 status: running\n" +
+				"==> [beta] Run #301 - Plan\n" +
+				"Plan: 1 to add, 0 to change, 0 to destroy.\n" +
+				"==> [beta] Run #301 - Apply\n" +
+				"null_resource.beta: Creating...\n" +
+				"null_resource.beta: Creation complete after 1s\n" +
+				"[beta] Run #301 status: completed\n" +
+				"Apply complete! Resources: 1 added, 0 changed, 0 destroyed.\n"
+
+			if streamed != wantStream {
+				t.Fatalf(
+					"apply streamed output mismatch:\ngot:\n%q\nwant:\n%q",
+					streamed,
+					wantStream,
+				)
+			}
+
+			summaryBytes, err := os.ReadFile(summaryFile)
+			if err != nil {
+				t.Fatalf("read apply summary: %v", err)
+			}
+
+			if string(summaryBytes) != ghMock.comments[0].Body+"\n" {
+				t.Fatalf("apply step summary did not match PR comment")
+			}
+		},
+	)
+
+	t.Run(
+		"without GitHub token streams logs and writes summary without PR comments",
+		func(t *testing.T) {
+			fixture := createSubmitFixture(t)
+			tkMock := newMockTerrakubeHTTP(testDeployOIDCToken)
+			tkMock.onSubmit = func(job *mockTerrakubeJob) {
+				job.statuses = []reconcile.Status{
+					reconcile.StatusPending,
+					reconcile.StatusRunning,
+					reconcile.StatusCompleted,
+				}
+				job.steps = []jobStep{
+					{ID: testApplyStepUUID, Name: "Apply", Status: "running"},
+				}
+				job.stepOutputs = map[string]string{
+					testApplyStepUUID: "Apply complete! Resources: 0 added, 1 changed, 0 destroyed.\n",
+				}
+			}
+
+			tkServer := httptest.NewTLSServer(tkMock)
+			defer tkServer.Close()
+
+			summaryFile := filepath.Join(t.TempDir(), "direct-push-summary.md")
+			env := map[string]string{
+				githubRepositoryEnv:  submitTestRepoName,
+				apiURLEnv:            tkServer.URL + "/api/v1",
+				organizationIDEnv:    submitTestOrgID,
+				templateIDEnv:        submitTestTemplateID,
+				commentPREnv:         "true",
+				githubStepSummaryEnv: summaryFile,
+			}
+
+			var out bytes.Buffer
+			service := NewService(Dependencies{
+				Environment: func(key string) string { return env[key] },
+				Token:       func(context.Context, string) (string, error) { return testDeployOIDCToken, nil },
+				HTTPClient:  tkServer.Client(),
+				Wait:        func(context.Context) error { return nil },
+				Output:      &out,
+			})
+
+			if err := service.Submit(
+				t.Context(),
+				fixture.local,
+				fixture.betaEdit,
+				fixture.betaEdit,
+			); err != nil {
+				t.Fatalf("submit without GitHub token: %v", err)
+			}
+
+			streamed := out.String()
+			if !strings.Contains(streamed, "[beta] Run #301 status: pending\n") ||
+				!strings.Contains(streamed, "==> [beta] Run #301 - Apply\n") ||
+				!strings.Contains(
+					streamed,
+					"Apply complete! Resources: 0 added, 1 changed, 0 destroyed.\n",
+				) {
+				t.Fatalf("unexpected direct push streamed output:\n%s", streamed)
+			}
+
+			summaryBytes, err := os.ReadFile(summaryFile)
+			if err != nil {
+				t.Fatalf("read direct push summary: %v", err)
+			}
+
+			summary := string(summaryBytes)
+			if !strings.Contains(summary, applyCommentMarker) ||
+				!strings.Contains(summary, "| `beta` | ✅ Applied | `+0  ~1  -0` | Run #301 |") {
+				t.Fatalf("unexpected direct push summary:\n%s", summary)
 			}
 		},
 	)

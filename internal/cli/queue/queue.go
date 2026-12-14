@@ -47,6 +47,7 @@ func NewCmd(factory *cli.Factory) *cobra.Command {
 		Token:       githubactions.GetIDToken,
 		HTTPClient:  client,
 		Wait:        waitForJob,
+		Output:      factory.IOStreams.Out,
 	})
 
 	cmd := command.New(service)

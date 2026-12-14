@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -29,6 +30,7 @@ const (
 	ghAuthEnv               = "GH_TOKEN"
 	githubAPIURLEnv         = "GITHUB_API_URL"
 	githubWorkspaceEnv      = "GITHUB_WORKSPACE"
+	githubStepSummaryEnv    = "GITHUB_STEP_SUMMARY"
 )
 
 var (
@@ -47,6 +49,7 @@ type Dependencies struct {
 	Token       func(context.Context, string) (string, error)
 	HTTPClient  *http.Client
 	Wait        func(context.Context) error
+	Output      io.Writer
 }
 
 // Service operates on reviewed enrollment from a deployment checkout.

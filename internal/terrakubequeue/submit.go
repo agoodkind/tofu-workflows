@@ -389,39 +389,71 @@ func ensureDirectWorkspaceVerified(
 	return nil
 }
 
-func (service Service) commentApplyStep(
+type applyPRCommentTarget struct {
+	github    githubClient
+	prNumber  int
+	commentID int64
+	active    bool
+}
+
+func (service Service) prepareApplyPRComment(
 	ctx context.Context,
 	cfg submitConfig,
 	headSHA string,
 	jobs []trackedJob,
-) error {
+) (applyPRCommentTarget, error) {
+	token := strings.TrimSpace(
+		resolveSetting(
+			service.deps.Environment(githubAuthEnv),
+			service.deps.Environment(ghAuthEnv),
+		),
+	)
+	if token == "" {
+		slog.InfoContext(
+			ctx,
+			"skipping pull request apply comment without GitHub token",
+			"commit",
+			headSHA,
+		)
+
+		return applyPRCommentTarget{}, nil
+	}
+
 	github, err := newGitHubClient(
 		service.deps.Environment,
 		cfg.repository,
 		service.deps.HTTPClient,
 	)
 	if err != nil {
-		return err
+		return applyPRCommentTarget{}, err
 	}
 
 	prNumber, found, err := github.findMergedPR(ctx, headSHA)
 	if err != nil {
 		slog.ErrorContext(ctx, "lookup merged pull request", "commit", headSHA, "err", err)
 
-		return fmt.Errorf("lookup merged pull request for %s: %w", headSHA, err)
+		return applyPRCommentTarget{}, fmt.Errorf(
+			"lookup merged pull request for %s: %w",
+			headSHA,
+			err,
+		)
 	}
 
 	if !found {
 		slog.InfoContext(ctx, "no merged pull request found for commit", "commit", headSHA)
 
-		return nil
+		return applyPRCommentTarget{}, nil
 	}
 
 	commentID, _, err := github.findStickyComment(ctx, prNumber, applyCommentMarker)
 	if err != nil {
 		slog.ErrorContext(ctx, "find existing apply comment", "pr", prNumber, "err", err)
 
-		return fmt.Errorf("find existing apply comment on PR #%d: %w", prNumber, err)
+		return applyPRCommentTarget{}, fmt.Errorf(
+			"find existing apply comment on PR #%d: %w",
+			prNumber,
+			err,
+		)
 	}
 
 	pendingBody := renderJobComment(
@@ -439,7 +471,30 @@ func (service Service) commentApplyStep(
 	if err != nil {
 		slog.ErrorContext(ctx, "post queued apply comment", "pr", prNumber, "err", err)
 
-		return fmt.Errorf("post queued apply comment on PR #%d: %w", prNumber, err)
+		return applyPRCommentTarget{}, fmt.Errorf(
+			"post queued apply comment on PR #%d: %w",
+			prNumber,
+			err,
+		)
+	}
+
+	return applyPRCommentTarget{
+		github:    github,
+		prNumber:  prNumber,
+		commentID: commentID,
+		active:    true,
+	}, nil
+}
+
+func (service Service) commentApplyStep(
+	ctx context.Context,
+	cfg submitConfig,
+	headSHA string,
+	jobs []trackedJob,
+) error {
+	prTarget, err := service.prepareApplyPRComment(ctx, cfg, headSHA, jobs)
+	if err != nil {
+		return err
 	}
 
 	baseClient := apiClient{
@@ -450,7 +505,7 @@ func (service Service) commentApplyStep(
 		Token:        service.deps.Token,
 		Client:       service.deps.HTTPClient,
 	}
-	if err := service.pollTrackedJobs(ctx, baseClient, jobs); err != nil {
+	if err := service.pollTrackedJobs(ctx, baseClient, cfg.dashboardURL, jobs); err != nil {
 		return err
 	}
 
@@ -468,10 +523,28 @@ func (service Service) commentApplyStep(
 		jobs,
 		true,
 	)
-	if _, err := github.upsertStickyComment(ctx, prNumber, commentID, finalBody); err != nil {
-		slog.ErrorContext(ctx, "update final apply comment", "pr", prNumber, "err", err)
+	if err := writeStepSummary(ctx, service.deps.Environment, finalBody); err != nil {
+		return err
+	}
 
-		return fmt.Errorf("update final apply comment on PR #%d: %w", prNumber, err)
+	if prTarget.active {
+		if _, err := prTarget.github.upsertStickyComment(
+			ctx,
+			prTarget.prNumber,
+			prTarget.commentID,
+			finalBody,
+		); err != nil {
+			slog.ErrorContext(
+				ctx,
+				"update final apply comment",
+				"pr",
+				prTarget.prNumber,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("update final apply comment on PR #%d: %w", prTarget.prNumber, err)
+		}
 	}
 
 	return failedJobsError(ctx, jobs)
