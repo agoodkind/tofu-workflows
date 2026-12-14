@@ -498,9 +498,7 @@ func selectReusablePlanJob(jobs []reconcile.Job, headSHA string) (reconcile.Job,
 	found := false
 
 	for _, job := range jobs {
-		if !strings.EqualFold(job.Commit, headSHA) ||
-			job.Status == reconcile.StatusCancelled ||
-			job.Status == reconcile.StatusRejected {
+		if !strings.EqualFold(job.Commit, headSHA) || isFailureStatus(job.Status) {
 			continue
 		}
 
