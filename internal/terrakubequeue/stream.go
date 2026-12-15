@@ -1,0 +1,214 @@
+package terrakubequeue
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+
+	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
+)
+
+const (
+	stepKeySeparator     = ":"
+	stepStatusCompleted  = "completed"
+	stepStatusFailed     = "failed"
+	streamNewlineByte    = '\n'
+	streamNewline        = "\n"
+	streamStatusFormat   = "[%s] Run #%s status: %s"
+	streamStatusURLTrail = " (%s)"
+	streamStepHeaderFmt  = "==> [%s] Run #%s - %s\n"
+)
+
+type jobStreamer struct {
+	writer     io.Writer
+	offsets    map[string]int
+	lastHeader string
+}
+
+func newJobStreamer(writer io.Writer) *jobStreamer {
+	return &jobStreamer{
+		writer:  writer,
+		offsets: map[string]int{},
+	}
+}
+
+func (streamer *jobStreamer) write(text string) {
+	_, _ = io.WriteString(streamer.writer, text)
+}
+
+func (streamer *jobStreamer) announceJobs(orgID, dashboardURL string, jobs []trackedJob) {
+	if streamer.writer == nil {
+		return
+	}
+
+	for _, job := range jobs {
+		line := fmt.Sprintf(streamStatusFormat, job.workspaceName, job.jobID, job.status)
+		runURL := formatRunURL(dashboardURL, orgID, job.workspaceID, job.jobID)
+		if runURL != "" {
+			line += fmt.Sprintf(streamStatusURLTrail, runURL)
+		}
+
+		streamer.write(line + streamNewline)
+	}
+}
+
+func (streamer *jobStreamer) flushInitialJobs(
+	ctx context.Context,
+	baseClient apiClient,
+	jobs []trackedJob,
+) {
+	if streamer.writer == nil {
+		return
+	}
+
+	for _, job := range jobs {
+		if job.status != reconcile.StatusRunning && !isTerminalStatus(job.status) {
+			continue
+		}
+
+		client := baseClient
+		client.Workspace = job.workspaceID
+		streamer.flushJobSteps(ctx, client, job, isTerminalStatus(job.status))
+	}
+}
+
+func (streamer *jobStreamer) onJobPolled(
+	ctx context.Context,
+	client apiClient,
+	job trackedJob,
+	prevStatus reconcile.Status,
+) {
+	if streamer.writer == nil {
+		return
+	}
+
+	if job.status != prevStatus {
+		streamer.write(
+			fmt.Sprintf(
+				streamStatusFormat,
+				job.workspaceName,
+				job.jobID,
+				job.status,
+			) + streamNewline,
+		)
+	}
+
+	streamer.flushJobSteps(ctx, client, job, isTerminalStatus(job.status))
+}
+
+func (streamer *jobStreamer) flushJobSteps(
+	ctx context.Context,
+	client apiClient,
+	job trackedJob,
+	jobTerminal bool,
+) {
+	if streamer.writer == nil {
+		return
+	}
+
+	steps, err := client.listJobSteps(ctx, job.jobID)
+	if err != nil {
+		slog.DebugContext(
+			ctx,
+			"stream list Terrakube job steps failed",
+			"workspace",
+			job.workspaceName,
+			"job",
+			job.jobID,
+			"err",
+			err,
+		)
+
+		return
+	}
+
+	for _, step := range steps {
+		if strings.EqualFold(step.Status, stepStatusNotExecuted) {
+			continue
+		}
+
+		streamer.flushStepOutput(ctx, client, job, step, jobTerminal)
+	}
+}
+
+func (streamer *jobStreamer) flushStepOutput(
+	ctx context.Context,
+	client apiClient,
+	job trackedJob,
+	step jobStep,
+	jobTerminal bool,
+) {
+	raw, err := client.readStepOutput(ctx, job.jobID, step.ID)
+	if err != nil {
+		slog.DebugContext(
+			ctx,
+			"stream read Terrakube step output failed",
+			"workspace",
+			job.workspaceName,
+			"job",
+			job.jobID,
+			"step",
+			step.ID,
+			"err",
+			err,
+		)
+
+		return
+	}
+
+	key := job.jobID + stepKeySeparator + step.ID
+	offset := streamer.offsets[key]
+	end := stepFlushEnd(raw, isStepDone(step, jobTerminal))
+	if end <= offset {
+		return
+	}
+
+	chunk := raw[offset:end]
+	streamer.offsets[key] = end
+
+	cleaned := stripANSI(chunk)
+	if cleaned == "" {
+		return
+	}
+
+	streamer.writeStepChunk(job, step, key, cleaned)
+}
+
+func isStepDone(step jobStep, jobTerminal bool) bool {
+	return jobTerminal ||
+		strings.EqualFold(step.Status, stepStatusCompleted) ||
+		strings.EqualFold(step.Status, stepStatusFailed)
+}
+
+func stepFlushEnd(raw string, stepDone bool) int {
+	if stepDone {
+		return len(raw)
+	}
+
+	lastNewline := strings.LastIndexByte(raw, streamNewlineByte)
+	if lastNewline < 0 {
+		return 0
+	}
+
+	return lastNewline + 1
+}
+
+func (streamer *jobStreamer) writeStepChunk(
+	job trackedJob,
+	step jobStep,
+	key string,
+	cleaned string,
+) {
+	if streamer.lastHeader != key {
+		streamer.write(fmt.Sprintf(streamStepHeaderFmt, job.workspaceName, job.jobID, step.Name))
+		streamer.lastHeader = key
+	}
+
+	if !strings.HasSuffix(cleaned, streamNewline) {
+		cleaned += streamNewline
+	}
+
+	streamer.write(cleaned)
+}

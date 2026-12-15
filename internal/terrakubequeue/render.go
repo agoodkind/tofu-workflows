@@ -431,18 +431,25 @@ func fetchApplyStepOutput(
 	return stripANSI(raw), false, nil
 }
 
-func formatRunLink(dashboardURL, orgID, workspaceID, jobID string) string {
-	label := "Run #" + jobID
+func formatRunURL(dashboardURL, orgID, workspaceID, jobID string) string {
 	if dashboardURL == "" {
-		return label
+		return ""
 	}
 
-	runURL := strings.TrimRight(dashboardURL, httpPathSeparator) + fmt.Sprintf(
+	return strings.TrimRight(dashboardURL, httpPathSeparator) + fmt.Sprintf(
 		dashboardRunPathFormat,
 		orgID,
 		workspaceID,
 		jobID,
 	)
+}
+
+func formatRunLink(dashboardURL, orgID, workspaceID, jobID string) string {
+	label := "Run #" + jobID
+	runURL := formatRunURL(dashboardURL, orgID, workspaceID, jobID)
+	if runURL == "" {
+		return label
+	}
 
 	return fmt.Sprintf("[%s](%s)", label, runURL)
 }
