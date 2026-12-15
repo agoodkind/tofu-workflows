@@ -305,7 +305,7 @@ func (service Service) submitWorkspaceCommit(
 		return trackedJob{}, fmt.Errorf("lookup job for %s at %s: %w", entry.Name, sha, err)
 	}
 
-	if len(existing) > 0 {
+	if reusable, ok := selectReusableSubmitJob(existing); ok {
 		slog.InfoContext(
 			ctx,
 			"Terrakube job already submitted",
@@ -314,14 +314,14 @@ func (service Service) submitWorkspaceCommit(
 			"commit",
 			sha,
 			"job",
-			existing[0].ID,
+			reusable.ID,
 		)
 
 		return trackedJob{
 			workspaceName: entry.Name,
 			workspaceID:   entry.WorkspaceID,
-			jobID:         existing[0].ID,
-			status:        existing[0].Status,
+			jobID:         reusable.ID,
+			status:        reusable.Status,
 		}, nil
 	}
 
@@ -358,6 +358,29 @@ func (service Service) submitWorkspaceCommit(
 		jobID:         jobID,
 		status:        reconcile.StatusPending,
 	}, nil
+}
+
+func selectReusableSubmitJob(jobs []reconcile.Job) (reconcile.Job, bool) {
+	var selected reconcile.Job
+
+	var selectedNum uint64
+
+	found := false
+
+	for _, job := range jobs {
+		if isFailureStatus(job.Status) {
+			continue
+		}
+
+		num, err := strconv.ParseUint(job.ID, decimalBase, jobIDBitSize)
+		if !found || (err == nil && num >= selectedNum) {
+			selected = job
+			selectedNum = num
+			found = true
+		}
+	}
+
+	return selected, found
 }
 
 func ensureDirectWorkspaceVerified(

@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 )
 
 const (
@@ -19,6 +22,10 @@ const (
 	invalidURL             = "https://github.com/example/configuration"
 	invalidPath            = "example/.."
 	invalidOwnerAndRepo    = "example/a/b"
+	retryTestJobID         = "42"
+	retryTestCommitSHA     = "0123456789abcdef0123456789abcdef01234567"
+	retryTestStepOutput    = "plan succeeded\n"
+	retryTestJobBody       = `{"data":{"type":"job","id":"42","attributes":{"status":"completed"}}}`
 )
 
 func TestAPIRejectsNoncanonicalUUIDs(t *testing.T) {
@@ -105,5 +112,167 @@ func TestDeploymentRejectsInvalidRepositoryBeforeOpeningCheckout(t *testing.T) {
 				err,
 			)
 		}
+	}
+}
+
+func zeroRetryDelay(int) time.Duration {
+	return 0
+}
+
+func newRetryTestClient(transport receiptTransport) apiClient {
+	return apiClient{
+		BaseURL:      receiptTestAPIURL,
+		Organization: canonicalWorkspaceUUID,
+		Workspace:    canonicalWorkspaceUUID,
+		Template:     canonicalWorkspaceUUID,
+		Token:        func(context.Context, string) (string, error) { return "token", nil },
+		Client:       &http.Client{Transport: transport},
+		RetryDelay:   zeroRetryDelay,
+	}
+}
+
+func TestGetRetriesTransientGatewayErrorsAndSucceeds(t *testing.T) {
+	statuses := []int{
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout,
+		http.StatusOK,
+	}
+	attempts := 0
+
+	client := newRetryTestClient(func(_ *http.Request) (*http.Response, error) {
+		status := statuses[attempts]
+		attempts++
+
+		body := ""
+		if status == http.StatusOK {
+			body = retryTestJobBody
+		}
+
+		return &http.Response{
+			StatusCode: status,
+			Status:     http.StatusText(status),
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+
+	job, err := client.getJob(t.Context(), retryTestJobID)
+	if err != nil {
+		t.Fatalf("getJob after transient gateway errors: %v", err)
+	}
+
+	if attempts != maxGetAttempts {
+		t.Errorf("attempt count = %d, want %d", attempts, maxGetAttempts)
+	}
+
+	if job.ID != retryTestJobID || job.Status != reconcile.StatusCompleted {
+		t.Errorf("got job %+v, want ID %s with completed status", job, retryTestJobID)
+	}
+}
+
+func TestGetReturnsErrorWhenAllAttemptsReturnBadGateway(t *testing.T) {
+	attempts := 0
+
+	client := newRetryTestClient(func(_ *http.Request) (*http.Response, error) {
+		attempts++
+
+		return &http.Response{
+			StatusCode: http.StatusBadGateway,
+			Status:     "502 Bad Gateway",
+			Body:       io.NopCloser(strings.NewReader("")),
+		}, nil
+	})
+
+	_, err := client.getJob(t.Context(), retryTestJobID)
+	if !errors.Is(err, reconcile.ErrQueue) {
+		t.Fatalf("getJob error = %v, want %v", err, reconcile.ErrQueue)
+	}
+
+	if attempts != maxGetAttempts {
+		t.Errorf("attempt count = %d, want %d", attempts, maxGetAttempts)
+	}
+}
+
+func TestPostDoesNotRetryBadGateway(t *testing.T) {
+	attempts := 0
+
+	client := newRetryTestClient(func(_ *http.Request) (*http.Response, error) {
+		attempts++
+
+		return &http.Response{
+			StatusCode: http.StatusBadGateway,
+			Status:     "502 Bad Gateway",
+			Body:       io.NopCloser(strings.NewReader("")),
+		}, nil
+	})
+
+	_, err := client.Submit(t.Context(), retryTestCommitSHA)
+	if !errors.Is(err, reconcile.ErrQueue) {
+		t.Fatalf("Submit error = %v, want %v", err, reconcile.ErrQueue)
+	}
+
+	if attempts != 1 {
+		t.Errorf("POST attempt count = %d, want 1", attempts)
+	}
+}
+
+func TestReadStepOutputRetriesTransientGatewayErrors(t *testing.T) {
+	statuses := []int{
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout,
+		http.StatusOK,
+	}
+	attempts := 0
+
+	client := newRetryTestClient(func(_ *http.Request) (*http.Response, error) {
+		status := statuses[attempts]
+		attempts++
+
+		body := ""
+		if status == http.StatusOK {
+			body = retryTestStepOutput
+		}
+
+		return &http.Response{
+			StatusCode: status,
+			Status:     http.StatusText(status),
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+
+	output, err := client.readStepOutput(t.Context(), retryTestJobID, canonicalWorkspaceUUID)
+	if err != nil {
+		t.Fatalf("readStepOutput after transient gateway errors: %v", err)
+	}
+
+	if attempts != maxGetAttempts {
+		t.Errorf("attempt count = %d, want %d", attempts, maxGetAttempts)
+	}
+
+	if output != retryTestStepOutput {
+		t.Errorf("output = %q, want %q", output, retryTestStepOutput)
+	}
+}
+
+func TestDefaultRetryDelayAndContextCancellation(t *testing.T) {
+	var client apiClient
+
+	expected := []time.Duration{
+		500 * time.Millisecond,
+		time.Second,
+		2 * time.Second,
+	}
+	for attempt, want := range expected {
+		if got := client.retryDelay(attempt); got != want {
+			t.Errorf("retryDelay(%d) = %v, want %v", attempt, got, want)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := waitRetryDelay(ctx, time.Minute); !errors.Is(err, context.Canceled) {
+		t.Errorf("waitRetryDelay with canceled context = %v, want %v", err, context.Canceled)
 	}
 }
