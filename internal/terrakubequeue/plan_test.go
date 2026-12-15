@@ -937,6 +937,96 @@ func TestPlanReusesExistingActiveJobForHeadCommit(t *testing.T) {
 	}
 }
 
+func TestPlanDoesNotReuseFailedJobForHeadCommit(t *testing.T) {
+	fixture := createSubmitFixture(t)
+	prHead := commitOnBranch(
+		t,
+		fixture,
+		testPRFeatureBranch,
+		true,
+		map[string]string{submitTestAlphaRootHCL: `locals { tag = "retry-failed-test" }`},
+		"PR edits alpha",
+	)
+
+	tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
+	tkMock.addJob(&mockTerrakubeJob{
+		id:          "406",
+		workspaceID: submitTestAlphaWSID,
+		comments:    "pr-42",
+		templateID:  testPlanTemplateID,
+		commitID:    prHead,
+		statuses:    []reconcile.Status{reconcile.StatusFailed},
+	})
+	tkMock.onSubmit = func(job *mockTerrakubeJob) {
+		job.statuses = []reconcile.Status{reconcile.StatusPending, reconcile.StatusNoChanges}
+		job.steps = []jobStep{{ID: testPlanStepUUID, Name: "Plan", Status: "completed"}}
+		job.stepOutputs = map[string]string{
+			testPlanStepUUID: "No changes. Your infrastructure matches the configuration.",
+		}
+	}
+
+	tkServer := httptest.NewTLSServer(tkMock)
+	defer tkServer.Close()
+
+	ghMock := newMockGitHubHTTP()
+	ghServer := httptest.NewServer(ghMock)
+	defer ghServer.Close()
+
+	env := map[string]string{
+		githubRepositoryEnv: submitTestRepoName,
+		githubAuthEnv:       testGitHubToken,
+		githubAPIURLEnv:     ghServer.URL,
+		apiURLEnv:           tkServer.URL + "/api/v1",
+		organizationIDEnv:   submitTestOrgID,
+		templateIDEnv:       submitTestTemplateID,
+		planTemplateIDEnv:   testPlanTemplateID,
+	}
+
+	service := NewService(Dependencies{
+		Environment: func(key string) string { return env[key] },
+		Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
+		HTTPClient:  tkServer.Client(),
+		Wait:        func(context.Context) error { return nil },
+	})
+
+	err := service.Plan(
+		t.Context(),
+		PlanRequest{
+			Checkout: fixture.local,
+			Base:     fixture.alphaEdit,
+			Head:     prHead,
+			Branch:   testPRFeatureBranch,
+			PRNumber: testPRNumber,
+		},
+	)
+	if err != nil {
+		t.Fatalf("plan after failed job: %v", err)
+	}
+
+	if len(tkMock.discarded) != 0 {
+		t.Fatalf("discarded = %v, want empty", tkMock.discarded)
+	}
+
+	if len(tkMock.submitted) != 1 {
+		t.Fatalf("submitted count = %d, want 1", len(tkMock.submitted))
+	}
+
+	sub := tkMock.submitted[0]
+	if sub.workspaceID != submitTestAlphaWSID || sub.overrideBranch != testPRFeatureBranch ||
+		sub.commitID != prHead || sub.comments != "pr-42" || sub.templateID != testPlanTemplateID ||
+		sub.id == "406" {
+		t.Fatalf("unexpected submitted plan job: %+v", sub)
+	}
+
+	finalBody := ghMock.comments[0].Body
+	if !strings.Contains(
+		finalBody,
+		"| `alpha` | ✅ No changes | `+0  ~0  -0` | Run #"+sub.id+" |",
+	) || strings.Contains(finalBody, "Run #406") {
+		t.Fatalf("unexpected comment body:\n%s", finalBody)
+	}
+}
+
 func TestPlanReturnsErrorAfterUpdatingCommentOnFailureAndTruncatesHugeOutput(t *testing.T) {
 	fixture := createSubmitFixture(t)
 	prHead := commitOnBranch(
