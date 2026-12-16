@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 	"github.com/google/uuid"
@@ -42,6 +43,8 @@ const (
 	decimalBase             = 10
 	jobIDBitSize            = 64
 	maxStepOutputReadBytes  = 4 << 20
+	maxGetAttempts          = 4
+	defaultRetryBaseDelay   = 500 * time.Millisecond
 )
 
 type apiClient struct {
@@ -52,6 +55,7 @@ type apiClient struct {
 	Audience     string
 	Token        func(context.Context, string) (string, error)
 	Client       *http.Client
+	RetryDelay   func(int) time.Duration
 }
 
 type jobStep struct {
@@ -135,25 +139,37 @@ func request[T resource | []resource](
 		client.BaseURL,
 		httpPathSeparator,
 	) + organizationAPIPath + client.Organization + suffix
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
+
+	res, err := client.doWithRetry(
+		ctx,
+		method,
+		func() (*http.Response, error) {
+			req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
+			if err != nil {
+				slog.ErrorContext(ctx, "create Terrakube request", "error", err)
+
+				return nil, fmt.Errorf("prepare job API request: %w", err)
+			}
+
+			if err := client.authorize(ctx, req); err != nil {
+				return nil, err
+			}
+
+			req.Header.Set(acceptHeader, mediaType)
+			if body != nil {
+				req.Header.Set(contentTypeHeader, mediaType)
+			}
+
+			res, err := client.Client.Do(req)
+			if err != nil {
+				return nil, fmt.Errorf("send job API request: %w", err)
+			}
+
+			return res, nil
+		},
+	)
 	if err != nil {
-		slog.ErrorContext(ctx, "create Terrakube request", "error", err)
-
-		return fmt.Errorf("prepare job API request: %w", err)
-	}
-
-	if err := client.authorize(ctx, req); err != nil {
 		return err
-	}
-
-	req.Header.Set(acceptHeader, mediaType)
-	if body != nil {
-		req.Header.Set(contentTypeHeader, mediaType)
-	}
-
-	res, err := client.Client.Do(req)
-	if err != nil {
-		return fmt.Errorf("send job API request: %w", err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
@@ -343,31 +359,42 @@ func (client apiClient) readStepOutput(
 		return "", err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	res, err := client.doWithRetry(
+		ctx,
+		http.MethodGet,
+		func() (*http.Response, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+			if err != nil {
+				slog.ErrorContext(
+					ctx,
+					"prepare step output request",
+					"job",
+					jobID,
+					"step",
+					stepID,
+					"err",
+					err,
+				)
+
+				return nil, fmt.Errorf("prepare step output request: %w", err)
+			}
+
+			if err := client.authorize(ctx, req); err != nil {
+				return nil, err
+			}
+
+			res, err := client.Client.Do(req)
+			if err != nil {
+				slog.ErrorContext(ctx, "read step output", "job", jobID, "step", stepID, "err", err)
+
+				return nil, fmt.Errorf("read step output: %w", err)
+			}
+
+			return res, nil
+		},
+	)
 	if err != nil {
-		slog.ErrorContext(
-			ctx,
-			"prepare step output request",
-			"job",
-			jobID,
-			"step",
-			stepID,
-			"err",
-			err,
-		)
-
-		return "", fmt.Errorf("prepare step output request: %w", err)
-	}
-
-	if err := client.authorize(ctx, req); err != nil {
 		return "", err
-	}
-
-	res, err := client.Client.Do(req)
-	if err != nil {
-		slog.ErrorContext(ctx, "read step output", "job", jobID, "step", stepID, "err", err)
-
-		return "", fmt.Errorf("read step output: %w", err)
 	}
 	defer res.Body.Close()
 
@@ -618,6 +645,75 @@ func (client apiClient) authorize(ctx context.Context, req *http.Request) error 
 	req.Header.Set(authorizationHeader, bearerPrefix+token)
 
 	return nil
+}
+
+func (client apiClient) retryDelay(attempt int) time.Duration {
+	if client.RetryDelay != nil {
+		return client.RetryDelay(attempt)
+	}
+
+	return defaultRetryBaseDelay << attempt
+}
+
+func (client apiClient) doWithRetry(
+	ctx context.Context,
+	method string,
+	send func() (*http.Response, error),
+) (*http.Response, error) {
+	maxAttempts := 1
+	if method == http.MethodGet {
+		maxAttempts = maxGetAttempts
+	}
+
+	for attempt := range maxAttempts {
+		res, err := send()
+		if err != nil {
+			return nil, err
+		}
+
+		if attempt == maxAttempts-1 || !isTransientGatewayStatus(res.StatusCode) {
+			return res, nil
+		}
+
+		_ = res.Body.Close()
+
+		if err := waitRetryDelay(ctx, client.retryDelay(attempt)); err != nil {
+			return nil, err
+		}
+	}
+
+	return nil, reconcile.ErrQueue
+}
+
+func isTransientGatewayStatus(statusCode int) bool {
+	return statusCode == http.StatusBadGateway ||
+		statusCode == http.StatusServiceUnavailable ||
+		statusCode == http.StatusGatewayTimeout
+}
+
+func waitRetryDelay(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		if err := ctx.Err(); err != nil {
+			slog.WarnContext(ctx, "retry wait cancelled", "err", err)
+
+			return fmt.Errorf("wait before retrying Terrakube request: %w", err)
+		}
+
+		return nil
+	}
+
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		err := ctx.Err()
+		slog.WarnContext(ctx, "retry wait cancelled", "err", err)
+
+		return fmt.Errorf("wait before retrying Terrakube request: %w", err)
+	case <-timer.C:
+		return nil
+	}
 }
 
 var errOIDC = errors.New("GitHub did not issue a Terrakube deployment identity token")

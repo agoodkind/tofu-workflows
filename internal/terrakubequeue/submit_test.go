@@ -54,6 +54,7 @@ type fakeTerrakubeServer struct {
 	restrictedWorkspaces map[string]bool
 	submitted            []submittedJob
 	existing             map[string]string
+	existingStatus       map[string]reconcile.Status
 	nextJobNumber        int
 }
 
@@ -85,11 +86,17 @@ func (server *fakeTerrakubeServer) roundTrip(req *http.Request) (*http.Response,
 			parts := strings.Split(filter, ";")
 			wsID := strings.TrimPrefix(parts[0], "workspace.id==")
 			comments := strings.TrimPrefix(parts[1], "comments==")
+			status := server.existingStatus[filter]
+			if status == "" {
+				status = reconcile.StatusCompleted
+			}
+
 			body := fmt.Sprintf(
-				`{"data":[{"type":"job","id":%q,"attributes":{"comments":%q,"templateReference":%q,"status":"completed"},"relationships":{"workspace":{"data":{"type":"workspace","id":%q}}}}]}`,
+				`{"data":[{"type":"job","id":%q,"attributes":{"comments":%q,"templateReference":%q,"status":%q},"relationships":{"workspace":{"data":{"type":"workspace","id":%q}}}}]}`,
 				jobID,
 				comments,
 				submitTestTemplateID,
+				status,
 				wsID,
 			)
 
@@ -122,6 +129,9 @@ func (server *fakeTerrakubeServer) roundTrip(req *http.Request) (*http.Response,
 		server.submitted = append(server.submitted, rec)
 		filter := fmt.Sprintf(jobFilterFormat, wsID, rec.comments, rec.templateID)
 		server.existing[filter] = jobID
+		if server.existingStatus != nil {
+			server.existingStatus[filter] = reconcile.StatusCompleted
+		}
 
 		body := fmt.Sprintf(`{"data":{"type":"job","id":%q}}`, jobID)
 
@@ -344,6 +354,65 @@ func TestSubmitQueuesAffectedWorkspacesInMergeOrderAndDeduplicates(t *testing.T)
 			len(fake.submitted),
 			len(want),
 		)
+	}
+}
+
+func TestSubmitQueuesFreshJobWhenPriorJobFailed(t *testing.T) {
+	fixture := createSubmitFixture(t)
+	betaFilter := fmt.Sprintf(
+		jobFilterFormat,
+		submitTestBetaWSID,
+		jobCommentPrefix+fixture.betaEdit,
+		submitTestTemplateID,
+	)
+	alphaFilter := fmt.Sprintf(
+		jobFilterFormat,
+		submitTestAlphaWSID,
+		jobCommentPrefix+fixture.alphaEdit,
+		submitTestTemplateID,
+	)
+	fake := &fakeTerrakubeServer{
+		existing: map[string]string{
+			betaFilter:  "10",
+			alphaFilter: "11",
+		},
+		existingStatus: map[string]reconcile.Status{
+			betaFilter:  reconcile.StatusFailed,
+			alphaFilter: reconcile.StatusCompleted,
+		},
+	}
+	service := newTestSubmitService(fake)
+
+	if err := service.Submit(
+		t.Context(),
+		fixture.local,
+		fixture.sharedEdit,
+		fixture.alphaEdit,
+	); err != nil {
+		t.Fatalf("submit with prior failed and completed jobs: %v", err)
+	}
+
+	want := []submittedJob{
+		{
+			workspaceID: submitTestBetaWSID,
+			commitID:    fixture.betaEdit,
+			comments:    jobCommentPrefix + fixture.betaEdit,
+			templateID:  submitTestTemplateID,
+		},
+	}
+	if !reflect.DeepEqual(fake.submitted, want) {
+		t.Fatalf("submitted jobs = %+v, want %+v", fake.submitted, want)
+	}
+
+	selected, ok := selectReusableSubmitJob([]reconcile.Job{
+		{ID: "9", Status: reconcile.StatusFailed},
+		{ID: "12", Status: reconcile.StatusRunning},
+		{ID: "15", Status: reconcile.StatusCompleted},
+		{ID: "18", Status: reconcile.StatusCancelled},
+		{ID: "19", Status: reconcile.StatusRejected},
+	})
+	if !ok || selected.ID != "15" {
+		t.Fatalf("selectReusableSubmitJob = (%+v, %t), want job ID 15", selected, ok)
 	}
 }
 
