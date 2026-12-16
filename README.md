@@ -16,6 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: agoodkind/tofu-workflows/actions/tofu-validate@REVIEWED_COMMIT_SHA
         with:

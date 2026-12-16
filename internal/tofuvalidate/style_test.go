@@ -578,6 +578,36 @@ func TestRunChecksStyleBeforeValidation(t *testing.T) {
 	}
 }
 
+func TestCheckStyleMissingBaseRef(t *testing.T) {
+	t.Parallel()
+
+	repoDir := t.TempDir()
+	_, wt := initTestGitRepo(t, repoDir)
+	writeTestFile(
+		t,
+		filepath.Join(repoDir, "opentofu", "app", "main.tf"),
+		"# This file defines app resources for style base-ref tests.\n\nlocals {\n  name = \"app\"\n}\n",
+	)
+	commitAll(t, wt, "initial")
+
+	var out bytes.Buffer
+	err := CheckStyle(
+		t.Context(),
+		StyleOptions{
+			Directory: filepath.Join(repoDir, "opentofu"),
+			BaseRef:   "origin/main",
+			Stdout:    &out,
+		},
+	)
+	if !errors.Is(err, errMissingBaseRef) {
+		t.Fatalf("got error %v, want %v", err, errMissingBaseRef)
+	}
+
+	if !strings.Contains(err.Error(), "fetch-depth: 0") {
+		t.Fatalf("expected fetch-depth guidance in error, got: %v", err)
+	}
+}
+
 func initTestGitRepo(t *testing.T, dir string) (*git.Repository, *git.Worktree) {
 	t.Helper()
 

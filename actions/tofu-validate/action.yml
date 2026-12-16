@@ -33,15 +33,6 @@ runs:
       with:
         go-version-file: ${{ github.action_path }}/../../go.mod
         cache: false
-    - if: inputs.style == 'true' && github.base_ref != '' && inputs.base-ref == ''
-      shell: bash
-      env:
-        GITHUB_BASE_REF: ${{ github.base_ref }}
-      run: |
-        if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-          git fetch --no-tags --unshallow origin
-        fi
-        git fetch --no-tags origin "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
     - shell: bash
       working-directory: ${{ github.action_path }}/../..
       env:

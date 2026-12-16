@@ -43,6 +43,7 @@ const (
 var (
 	errStyleViolations = errors.New("OpenTofu style violations found")
 	errInvalidGitRoot  = errors.New("directory is outside git repository")
+	errMissingBaseRef  = errors.New("git base ref is missing from local checkout")
 
 	defaultStyleExcludes = []string{"modules", "hosts", "sites"}
 	identIndexPattern    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -307,6 +308,10 @@ func collectGitScopedFiles(
 		return nil, fmt.Errorf("%w: %s", errInvalidGitRoot, rootDir)
 	}
 
+	if err := verifyGitBaseRef(ctx, evalRepoRoot, baseRef); err != nil {
+		return nil, err
+	}
+
 	diffRange := baseRef + "...HEAD"
 	diffOut, err := runGit(
 		ctx,
@@ -427,6 +432,28 @@ func gitTopLevel(ctx context.Context, dir string) (string, error) {
 	}
 
 	return strings.TrimSpace(out), nil
+}
+
+func verifyGitBaseRef(ctx context.Context, repoRoot, baseRef string) error {
+	if _, err := runGit(
+		ctx,
+		repoRoot,
+		"rev-parse",
+		"--verify",
+		"--quiet",
+		baseRef+"^{commit}",
+	); err != nil {
+		slog.ErrorContext(ctx, "resolve style base ref", "base_ref", baseRef, "err", err)
+
+		return fmt.Errorf(
+			"%w %q (configure actions/checkout with fetch-depth: 0 or pass a fetched --base-ref): %w",
+			errMissingBaseRef,
+			baseRef,
+			err,
+		)
+	}
+
+	return nil
 }
 
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
