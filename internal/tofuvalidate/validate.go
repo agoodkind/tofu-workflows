@@ -37,6 +37,8 @@ type Options struct {
 	Directory       string
 	Exclude         []string
 	ProviderMirrors []ProviderMirror
+	Style           bool
+	StyleBaseRef    string
 	GitHubToken     string
 	APIBaseURL      string
 	TofuBinary      string
@@ -68,6 +70,20 @@ func Run(ctx context.Context, opts Options) error {
 	rootDir, err := resolveRootDirectory(opts.Directory)
 	if err != nil {
 		return err
+	}
+
+	if opts.Style && strings.TrimSpace(opts.StyleBaseRef) != "" {
+		if err := CheckStyle(
+			ctx,
+			StyleOptions{
+				Directory: opts.Directory,
+				Exclude:   opts.Exclude,
+				BaseRef:   opts.StyleBaseRef,
+				Stdout:    opts.Stdout,
+			},
+		); err != nil {
+			return err
+		}
 	}
 
 	workspaces, err := discoverWorkspaces(rootDir, opts.Exclude)

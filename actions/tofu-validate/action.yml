@@ -18,6 +18,14 @@ inputs:
     description: GitHub token used to query provider release metadata and download release assets.
     required: false
     default: ${{ github.token }}
+  style:
+    description: Run declarative OpenTofu style checks on changed files.
+    required: false
+    default: 'true'
+  base-ref:
+    description: Git base ref used to scope style checks. Defaults to origin/<github.base_ref> on pull requests.
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -25,11 +33,22 @@ runs:
       with:
         go-version-file: ${{ github.action_path }}/../../go.mod
         cache: false
+    - if: inputs.style == 'true' && github.base_ref != '' && inputs.base-ref == ''
+      shell: bash
+      env:
+        GITHUB_BASE_REF: ${{ github.base_ref }}
+      run: |
+        if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+          git fetch --no-tags --unshallow origin
+        fi
+        git fetch --no-tags origin "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
     - shell: bash
       working-directory: ${{ github.action_path }}/../..
       env:
         TOFU_VALIDATE_DIRECTORY: ${{ inputs.directory }}
         TOFU_VALIDATE_EXCLUDE: ${{ inputs.exclude }}
         TOFU_VALIDATE_PROVIDER_MIRRORS: ${{ inputs.provider-mirrors }}
+        TOFU_VALIDATE_STYLE: ${{ inputs.style }}
+        TOFU_VALIDATE_BASE_REF: ${{ inputs.base-ref }}
         GH_TOKEN: ${{ inputs.github-token }}
       run: go run ./cmd/tofu-workflows workspace validate

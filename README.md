@@ -26,7 +26,7 @@ jobs:
             registry.opentofu.org/agoodkind/opadmin=agoodkind/onepassword-admin
 ```
 
-The validation action accepts four optional inputs.
+The validation action accepts six optional inputs.
 
 Validation action inputs:
 
@@ -36,6 +36,8 @@ Validation action inputs:
 | `exclude` | `modules,hosts,sites` | Comma-separated directory names to skip during workspace discovery |
 | `provider-mirrors` | `''` | Newline- or comma-separated `<source>=<owner/repo>` provider mirror mappings |
 | `github-token` | `${{ github.token }}` | GitHub token used to query provider release metadata and download assets |
+| `style` | `'true'` | Run declarative OpenTofu style checks on changed files before workspace validation |
+| `base-ref` | `''` | Git base ref used to scope style checks; defaults to `origin/<github.base_ref>` on pull requests |
 
 ## Queue deployments with the composite action
 
@@ -149,8 +151,12 @@ Workspace validate options:
 | `--directory` | `TOFU_VALIDATE_DIRECTORY` | `opentofu` | Root directory to scan for OpenTofu workspaces |
 | `--exclude` | `TOFU_VALIDATE_EXCLUDE` | `modules,hosts,sites` | Comma-separated directory names to skip during discovery |
 | `--provider-mirror` | `TOFU_VALIDATE_PROVIDER_MIRRORS` | `''` | Repeatable `<source>=<owner/repo>` mapping combined with the environment variable |
+| `--style` | `TOFU_VALIDATE_STYLE` | `true` | Run declarative style checks when a base ref is configured |
+| `--base-ref` | `TOFU_VALIDATE_BASE_REF` | `''` | Git base ref used to scope style checks; defaults to `origin/$GITHUB_BASE_REF` when `GITHUB_BASE_REF` is set |
 
 The command reads `GH_TOKEN` before `GITHUB_TOKEN` when authenticating GitHub release API requests, and resolves relative `--directory` paths against `GITHUB_WORKSPACE` when `GITHUB_WORKSPACE` is set.
+
+`tofu-workflows workspace style` checks OpenTofu files against declarative style rules without running `tofu init` or `tofu validate`. Pass `--directory`, `--exclude`, and optionally `--base-ref` to check only added or modified lines relative to a Git ref.
 
 ## Queue commands
 
