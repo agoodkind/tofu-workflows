@@ -18,6 +18,14 @@ inputs:
     description: GitHub token used to query provider release metadata and download release assets.
     required: false
     default: ${{ github.token }}
+  style:
+    description: Run declarative OpenTofu style checks on changed files.
+    required: false
+    default: 'true'
+  base-ref:
+    description: Git base ref used to scope style checks. Defaults to origin/<github.base_ref> on pull requests.
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -31,5 +39,7 @@ runs:
         TOFU_VALIDATE_DIRECTORY: ${{ inputs.directory }}
         TOFU_VALIDATE_EXCLUDE: ${{ inputs.exclude }}
         TOFU_VALIDATE_PROVIDER_MIRRORS: ${{ inputs.provider-mirrors }}
+        TOFU_VALIDATE_STYLE: ${{ inputs.style }}
+        TOFU_VALIDATE_BASE_REF: ${{ inputs.base-ref }}
         GH_TOKEN: ${{ inputs.github-token }}
       run: go run ./cmd/tofu-workflows workspace validate

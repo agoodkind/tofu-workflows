@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/agoodkind/tofu-workflows/internal/cli"
@@ -18,17 +19,21 @@ const (
 	validateDirectoryEnv = "TOFU_VALIDATE_DIRECTORY"
 	validateExcludeEnv   = "TOFU_VALIDATE_EXCLUDE"
 	validateMirrorsEnv   = "TOFU_VALIDATE_PROVIDER_MIRRORS"
+	validateStyleEnv     = "TOFU_VALIDATE_STYLE"
+	validateBaseRefEnv   = "TOFU_VALIDATE_BASE_REF"
+	githubBaseRefEnv     = "GITHUB_BASE_REF"
 	primaryAuthEnv       = "GH_TOKEN"
 	fallbackAuthEnv      = "GITHUB_TOKEN"
 )
 
 var defaultExcludes = []string{"modules", "hosts", "sites"}
 
-// NewCmd builds the workspace noun command and its validate subcommand.
+// NewCmd builds the workspace noun command with its validate and style
+// subcommands.
 //
 // Flags and environment variables configure workspace discovery, excluded
-// directories, and GitHub provider mirrors before delegating execution to
-// tofuvalidate.Run.
+// directories, declarative style checking, and GitHub provider mirrors before
+// delegating execution to tofuvalidate.Run or tofuvalidate.CheckStyle.
 //
 // Example: construct the workspace command and print its help output.
 //
@@ -52,6 +57,7 @@ func NewCmd(factory *cli.Factory) *cobra.Command {
 	cmd.SetOut(factory.IOStreams.Out)
 	cmd.SetErr(factory.IOStreams.Err)
 	cmd.AddCommand(newValidateCmd(factory))
+	cmd.AddCommand(newStyleCmd(factory))
 
 	return cmd
 }
@@ -59,6 +65,8 @@ func NewCmd(factory *cli.Factory) *cobra.Command {
 func newValidateCmd(factory *cli.Factory) *cobra.Command {
 	directory := defaultDirectory
 	exclude := append([]string(nil), defaultExcludes...)
+	style := true
+	baseRef := ""
 	var mirrorFlags []string
 
 	cmd := &cobra.Command{
@@ -67,19 +75,15 @@ func newValidateCmd(factory *cli.Factory) *cobra.Command {
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if !cmd.Flags().Changed("directory") {
-				if envDir := strings.TrimSpace(os.Getenv(validateDirectoryEnv)); envDir != "" {
-					directory = envDir
-				}
+			directory = resolveDirectory(cmd, directory)
+			exclude = resolveExclude(cmd, exclude)
+
+			resolvedStyle, err := resolveStyleEnabled(cmd, style)
+			if err != nil {
+				return err
 			}
 
-			if !cmd.Flags().Changed("exclude") {
-				if envExclude := strings.TrimSpace(
-					os.Getenv(validateExcludeEnv),
-				); envExclude != "" {
-					exclude = splitExcludeList(envExclude)
-				}
-			}
+			resolvedBaseRef := resolveValidateBaseRef(cmd, baseRef)
 
 			mirrors, err := resolveMirrors(cmd.Context(), mirrorFlags)
 			if err != nil {
@@ -92,6 +96,8 @@ func newValidateCmd(factory *cli.Factory) *cobra.Command {
 					Directory:       directory,
 					Exclude:         exclude,
 					ProviderMirrors: mirrors,
+					Style:           resolvedStyle,
+					StyleBaseRef:    resolvedBaseRef,
 					GitHubToken:     resolveGitHubToken(),
 					Stdout:          factory.IOStreams.Out,
 					Stderr:          factory.IOStreams.Err,
@@ -119,8 +125,145 @@ func newValidateCmd(factory *cli.Factory) *cobra.Command {
 		nil,
 		"Provider mirror mapping in <source>=<owner/repo> form (repeatable)",
 	)
+	flags.BoolVar(
+		&style,
+		"style",
+		true,
+		"Run declarative OpenTofu style checks when a base ref is configured",
+	)
+	flags.StringVar(
+		&baseRef,
+		"base-ref",
+		"",
+		"Git base ref used to scope style checks (defaults to origin/$GITHUB_BASE_REF)",
+	)
 
 	return cmd
+}
+
+func newStyleCmd(factory *cli.Factory) *cobra.Command {
+	directory := defaultDirectory
+	exclude := append([]string(nil), defaultExcludes...)
+	baseRef := ""
+
+	cmd := &cobra.Command{
+		Use:          "style",
+		Short:        "Check OpenTofu files against declarative style rules",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			directory = resolveDirectory(cmd, directory)
+			exclude = resolveExclude(cmd, exclude)
+			if !cmd.Flags().Changed("base-ref") {
+				if envBaseRef := strings.TrimSpace(
+					os.Getenv(validateBaseRefEnv),
+				); envBaseRef != "" {
+					baseRef = envBaseRef
+				}
+			}
+
+			return tofuvalidate.CheckStyle(
+				cmd.Context(),
+				tofuvalidate.StyleOptions{
+					Directory: directory,
+					Exclude:   exclude,
+					BaseRef:   baseRef,
+					Stdout:    factory.IOStreams.Out,
+				},
+			)
+		},
+	}
+
+	flags := cmd.Flags()
+	flags.StringVar(
+		&directory,
+		"directory",
+		defaultDirectory,
+		"Root directory to scan for OpenTofu files",
+	)
+	flags.StringSliceVar(
+		&exclude,
+		"exclude",
+		defaultExcludes,
+		"Comma-separated top-level directory names treated as non-root modules or inventory",
+	)
+	flags.StringVar(
+		&baseRef,
+		"base-ref",
+		"",
+		"Git base ref used to check only added or modified lines",
+	)
+
+	return cmd
+}
+
+func resolveDirectory(cmd *cobra.Command, current string) string {
+	if cmd.Flags().Changed("directory") {
+		return current
+	}
+
+	if envDir := strings.TrimSpace(os.Getenv(validateDirectoryEnv)); envDir != "" {
+		return envDir
+	}
+
+	return current
+}
+
+func resolveExclude(cmd *cobra.Command, current []string) []string {
+	if cmd.Flags().Changed("exclude") {
+		return current
+	}
+
+	if envExclude := strings.TrimSpace(os.Getenv(validateExcludeEnv)); envExclude != "" {
+		return splitExcludeList(envExclude)
+	}
+
+	return current
+}
+
+func resolveStyleEnabled(cmd *cobra.Command, current bool) (bool, error) {
+	if cmd.Flags().Changed("style") {
+		return current, nil
+	}
+
+	raw := strings.TrimSpace(os.Getenv(validateStyleEnv))
+	if raw == "" {
+		return current, nil
+	}
+
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		slog.ErrorContext(
+			cmd.Context(),
+			"parse style environment variable",
+			"env",
+			validateStyleEnv,
+			"value",
+			raw,
+			"err",
+			err,
+		)
+
+		return false, fmt.Errorf("parse %s=%q: %w", validateStyleEnv, raw, err)
+	}
+
+	return parsed, nil
+}
+
+func resolveValidateBaseRef(cmd *cobra.Command, current string) string {
+	if cmd.Flags().Changed("base-ref") {
+		return strings.TrimSpace(current)
+	}
+
+	if envBaseRef := strings.TrimSpace(os.Getenv(validateBaseRefEnv)); envBaseRef != "" {
+		return envBaseRef
+	}
+
+	if ghBaseRef := strings.TrimSpace(os.Getenv(githubBaseRefEnv)); ghBaseRef != "" {
+		return "origin/" + ghBaseRef
+	}
+
+	return ""
 }
 
 func splitExcludeList(raw string) []string {
