@@ -14,6 +14,7 @@ const (
 	stepKeySeparator     = ":"
 	stepStatusCompleted  = "completed"
 	stepStatusFailed     = "failed"
+	stepStatusPending    = "pending"
 	streamNewlineByte    = '\n'
 	streamNewline        = "\n"
 	streamStatusFormat   = "[%s] Run #%s status: %s"
@@ -125,7 +126,8 @@ func (streamer *jobStreamer) flushJobSteps(
 	}
 
 	for _, step := range steps {
-		if strings.EqualFold(step.Status, stepStatusNotExecuted) {
+		if strings.EqualFold(step.Status, stepStatusNotExecuted) ||
+			strings.EqualFold(step.Status, stepStatusPending) {
 			continue
 		}
 

@@ -31,6 +31,9 @@ const (
 	resourceCountChangeIdx  = 3
 	resourceCountDestroyIdx = 4
 	truncationNotice        = "\n... (output truncated; see full log in Terrakube)"
+	middleTruncationNotice  = "\n... (middle output truncated; see full log in Terrakube) ...\n"
+	failedOutputHeadDivisor = 4
+	newlineBoundaryDivisor  = 2
 	emptyOutputMessage      = "Terrakube did not return step output."
 	summaryNoChanges        = "No changes"
 	summaryChanges          = "Changes"
@@ -499,7 +502,11 @@ func renderJobComment(
 		prefix := fmt.Sprintf("\n<details>\n%s\n\n%stext\n", summaryLine, fence)
 		suffix := fmt.Sprintf("\n%s\n\n</details>\n", fence)
 		budget := perJobBudget - len(prefix) - len(suffix)
-		output = truncateOutput(output, budget)
+		if job.status == reconcile.StatusFailed {
+			output = truncateFailedOutput(output, budget)
+		} else {
+			output = truncateOutput(output, budget)
+		}
 
 		body.WriteString(prefix)
 		body.WriteString(output)
@@ -648,9 +655,62 @@ func truncateOutput(content string, maxBytes int) string {
 	}
 
 	prefix := content[:cut]
-	if newline := strings.LastIndex(prefix, "\n"); newline > cut/2 {
+	if newline := strings.LastIndex(prefix, "\n"); newline > cut/newlineBoundaryDivisor {
 		prefix = prefix[:newline]
 	}
 
 	return strings.TrimRight(prefix, "\n") + truncationNotice
+}
+
+func truncateFailedOutput(content string, maxBytes int) string {
+	if maxBytes < minOutputBudgetBytes {
+		maxBytes = minOutputBudgetBytes
+	}
+
+	if len(content) <= maxBytes {
+		return content
+	}
+
+	limit := maxBytes - len(middleTruncationNotice)
+	if limit <= 0 {
+		return strings.TrimSpace(middleTruncationNotice)
+	}
+
+	headLimit := limit / failedOutputHeadDivisor
+	tailLimit := limit - headLimit
+
+	headCut := headLimit
+	for headCut > 0 && !utf8.RuneStart(content[headCut]) {
+		headCut--
+	}
+
+	head := content[:headCut]
+	if newline := strings.LastIndex(head, "\n"); newline > headCut/newlineBoundaryDivisor {
+		head = head[:newline]
+	}
+
+	head = strings.TrimRight(head, "\n")
+
+	tailStart := len(content) - tailLimit
+	for tailStart < len(content) && !utf8.RuneStart(content[tailStart]) {
+		tailStart++
+	}
+
+	tail := content[tailStart:]
+	if newline := strings.Index(tail, "\n"); newline >= 0 &&
+		newline < len(tail)/newlineBoundaryDivisor {
+		tail = tail[newline+1:]
+	}
+
+	tail = strings.TrimLeft(tail, "\n")
+
+	if head == "" {
+		return strings.TrimLeft(middleTruncationNotice, "\n") + tail
+	}
+
+	if tail == "" {
+		return head + strings.TrimRight(middleTruncationNotice, "\n")
+	}
+
+	return head + middleTruncationNotice + tail
 }
