@@ -457,12 +457,13 @@ func (mock *mockGitHubHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
 }
 
-func commitOnBranch(
+func commitBranchChanges(
 	t *testing.T,
 	fixture submitFixture,
 	branchName string,
 	create bool,
 	files map[string]string,
+	removePaths []string,
 	message string,
 ) string {
 	t.Helper()
@@ -472,6 +473,12 @@ func commitOnBranch(
 		Create: create,
 	}); err != nil {
 		t.Fatal(err)
+	}
+
+	for _, rel := range removePaths {
+		if err := os.RemoveAll(filepath.Join(fixture.local, rel)); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	for rel, content := range files {
@@ -504,6 +511,19 @@ func commitOnBranch(
 	}
 
 	return hash.String()
+}
+
+func commitOnBranch(
+	t *testing.T,
+	fixture submitFixture,
+	branchName string,
+	create bool,
+	files map[string]string,
+	message string,
+) string {
+	t.Helper()
+
+	return commitBranchChanges(t, fixture, branchName, create, files, nil, message)
 }
 
 func TestPlanZeroAffectedWithoutExistingCommentMakesNoTerrakubeOrPostCalls(t *testing.T) {
@@ -2006,6 +2026,226 @@ func TestRenderJobCommentTruncation(t *testing.T) {
 
 			if strings.Contains(rendered, strings.TrimSpace(middleTruncationNotice)) {
 				t.Fatalf("rendered completed apply comment unexpectedly used middle truncation")
+			}
+		},
+	)
+}
+
+func TestPlanSkipsRetiredWorkspaceRemovedFromHeadEnrollments(t *testing.T) {
+	fixture := createSubmitFixture(t)
+	retiredEnrollments := fmt.Sprintf(
+		`{"version":1,"apps":[{"name":"configs","repository":%q,"deployments":[{"name":"alpha","root":"opentofu/alpha","workspace_id":%q,"enabled":true,"shared_inputs":[]},{"name":"disabled","root":"opentofu/disabled","workspace_id":%q,"enabled":false,"shared_inputs":[]}]}]}`,
+		submitTestRepoName,
+		submitTestAlphaWSID,
+		submitTestDisabledWSID,
+	)
+	prHead := commitBranchChanges(
+		t,
+		fixture,
+		testPRFeatureBranch,
+		true,
+		map[string]string{
+			registryPath:           retiredEnrollments,
+			submitTestAlphaRootHCL: `locals { tag = "still-active" }`,
+		},
+		[]string{"opentofu/beta"},
+		"Retire beta and update alpha",
+	)
+
+	tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
+	tkMock.addJob(&mockTerrakubeJob{
+		id:          "501",
+		workspaceID: submitTestBetaWSID,
+		comments:    "pr-42",
+		templateID:  testPlanTemplateID,
+		commitID:    fixture.alphaEdit,
+		statuses:    []reconcile.Status{reconcile.StatusRunning},
+	})
+	tkServer := httptest.NewTLSServer(tkMock)
+	defer tkServer.Close()
+
+	ghMock := newMockGitHubHTTP()
+	ghServer := httptest.NewServer(ghMock)
+	defer ghServer.Close()
+
+	env := map[string]string{
+		githubRepositoryEnv: submitTestRepoName,
+		githubAuthEnv:       testGitHubToken,
+		githubAPIURLEnv:     ghServer.URL,
+		apiURLEnv:           tkServer.URL + "/api/v1",
+		organizationIDEnv:   submitTestOrgID,
+		templateIDEnv:       submitTestTemplateID,
+		planTemplateIDEnv:   testPlanTemplateID,
+	}
+
+	service := NewService(Dependencies{
+		Environment: func(key string) string { return env[key] },
+		Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
+		HTTPClient:  tkServer.Client(),
+		Wait:        func(context.Context) error { return nil },
+	})
+
+	err := service.Plan(
+		t.Context(),
+		PlanRequest{
+			Checkout: fixture.local,
+			Base:     fixture.alphaEdit,
+			Head:     prHead,
+			Branch:   testPRFeatureBranch,
+			PRNumber: testPRNumber,
+		},
+	)
+	if err != nil {
+		t.Fatalf("plan PR retiring beta: %v", err)
+	}
+
+	if !slices.Equal(tkMock.discarded, []string{"501"}) {
+		t.Fatalf("discarded = %v, want [501]", tkMock.discarded)
+	}
+
+	if len(tkMock.submitted) != 1 {
+		t.Fatalf("submitted count = %d, want 1", len(tkMock.submitted))
+	}
+
+	if tkMock.submitted[0].workspaceID != submitTestAlphaWSID {
+		t.Fatalf(
+			"submitted workspace = %s, want %s",
+			tkMock.submitted[0].workspaceID,
+			submitTestAlphaWSID,
+		)
+	}
+
+	if len(ghMock.comments) != 1 ||
+		!strings.Contains(ghMock.comments[0].Body, "| `alpha` |") ||
+		strings.Contains(ghMock.comments[0].Body, "`beta`") {
+		t.Fatalf("unexpected comment body:\n%s", ghMock.comments[0].Body)
+	}
+}
+
+func TestPlanRejectsInvalidHeadEnrollmentsAndDeletedEnrolledRoot(t *testing.T) {
+	t.Run(
+		"invalid head enrollments json returns error",
+		func(t *testing.T) {
+			fixture := createSubmitFixture(t)
+			prHead := commitOnBranch(
+				t,
+				fixture,
+				testPRFeatureBranch,
+				true,
+				map[string]string{registryPath: `{"version":999,"apps":[]}`},
+				"Break head enrollments",
+			)
+
+			tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
+			tkServer := httptest.NewTLSServer(tkMock)
+			defer tkServer.Close()
+
+			ghMock := newMockGitHubHTTP()
+			ghServer := httptest.NewServer(ghMock)
+			defer ghServer.Close()
+
+			env := map[string]string{
+				githubRepositoryEnv: submitTestRepoName,
+				githubAuthEnv:       testGitHubToken,
+				githubAPIURLEnv:     ghServer.URL,
+				apiURLEnv:           tkServer.URL + "/api/v1",
+				organizationIDEnv:   submitTestOrgID,
+				templateIDEnv:       submitTestTemplateID,
+				planTemplateIDEnv:   testPlanTemplateID,
+			}
+
+			service := NewService(Dependencies{
+				Environment: func(key string) string { return env[key] },
+				Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
+				HTTPClient:  tkServer.Client(),
+				Wait:        func(context.Context) error { return nil },
+			})
+
+			err := service.Plan(
+				t.Context(),
+				PlanRequest{
+					Checkout: fixture.local,
+					Base:     fixture.alphaEdit,
+					Head:     prHead,
+					Branch:   testPRFeatureBranch,
+					PRNumber: testPRNumber,
+				},
+			)
+			if !errors.Is(err, errRegistry) {
+				t.Fatalf("invalid head enrollments returned %v, want %v", err, errRegistry)
+			}
+
+			if tkMock.requestCount != 0 || ghMock.postCount != 0 || ghMock.patchCount != 0 {
+				t.Fatalf(
+					"expected zero external calls, got tk=%d post=%d patch=%d",
+					tkMock.requestCount,
+					ghMock.postCount,
+					ghMock.patchCount,
+				)
+			}
+		},
+	)
+
+	t.Run(
+		"deleted root still enrolled at head returns error",
+		func(t *testing.T) {
+			fixture := createSubmitFixture(t)
+			prHead := commitBranchChanges(
+				t,
+				fixture,
+				testPRFeatureBranch,
+				true,
+				nil,
+				[]string{"opentofu/beta"},
+				"Delete beta without updating enrollments",
+			)
+
+			tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
+			tkServer := httptest.NewTLSServer(tkMock)
+			defer tkServer.Close()
+
+			ghMock := newMockGitHubHTTP()
+			ghServer := httptest.NewServer(ghMock)
+			defer ghServer.Close()
+
+			env := map[string]string{
+				githubRepositoryEnv: submitTestRepoName,
+				githubAuthEnv:       testGitHubToken,
+				githubAPIURLEnv:     ghServer.URL,
+				apiURLEnv:           tkServer.URL + "/api/v1",
+				organizationIDEnv:   submitTestOrgID,
+				templateIDEnv:       submitTestTemplateID,
+				planTemplateIDEnv:   testPlanTemplateID,
+			}
+
+			service := NewService(Dependencies{
+				Environment: func(key string) string { return env[key] },
+				Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
+				HTTPClient:  tkServer.Client(),
+				Wait:        func(context.Context) error { return nil },
+			})
+
+			err := service.Plan(
+				t.Context(),
+				PlanRequest{
+					Checkout: fixture.local,
+					Base:     fixture.alphaEdit,
+					Head:     prHead,
+					Branch:   testPRFeatureBranch,
+					PRNumber: testPRNumber,
+				},
+			)
+			if err == nil || !strings.Contains(err.Error(), "read enrolled root opentofu/beta") {
+				t.Fatalf("deleted enrolled root returned %v, want missing enrolled root error", err)
+			}
+
+			if tkMock.requestCount != 0 || ghMock.postCount != 0 || ghMock.patchCount != 0 {
+				t.Fatalf(
+					"expected zero external calls, got tk=%d post=%d patch=%d",
+					tkMock.requestCount,
+					ghMock.postCount,
+					ghMock.patchCount,
+				)
 			}
 		},
 	)
