@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 	git "github.com/go-git/go-git/v5"
@@ -1900,6 +1901,111 @@ func TestPlanStepSummaryEmptyAndFailure(t *testing.T) {
 			if !strings.Contains(summary, "| `alpha` | ❌ Failed |") ||
 				!strings.Contains(summary, "Error: invalid configuration") {
 				t.Fatalf("unexpected failed plan summary:\n%s", summary)
+			}
+		},
+	)
+}
+
+func TestRenderJobCommentTruncation(t *testing.T) {
+	t.Run(
+		"failed apply preserves start and trailing error block over 60 KB",
+		func(t *testing.T) {
+			headLine := "Modifying...\nfirst-resource-line\n"
+			middleBlock := strings.Repeat(
+				"│ module.network.resource: Still modifying... [10s elapsed]\n",
+				1200,
+			)
+			errorBlock := "╷\n│ Error: failed to update virtual machine\n│   with proxmox_virtual_environment_vm.app\n╵\n"
+			largeFailedOutput := headLine + middleBlock + errorBlock
+
+			if len(largeFailedOutput) <= 60000 {
+				t.Fatalf("test fixture must exceed 60 KB, got %d bytes", len(largeFailedOutput))
+			}
+
+			jobs := []trackedJob{
+				{
+					workspaceName: "app-prod",
+					workspaceID:   submitTestAlphaWSID,
+					jobID:         "91",
+					status:        reconcile.StatusFailed,
+					output:        largeFailedOutput,
+				},
+			}
+
+			rendered := renderJobComment(
+				applyCommentMarker,
+				applyCommentHeading,
+				runKindApply,
+				"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+				testDashboardURL,
+				submitTestOrgID,
+				jobs,
+				true,
+			)
+
+			if len(rendered) > maxCommentBytes {
+				t.Fatalf("rendered length = %d, want <= %d", len(rendered), maxCommentBytes)
+			}
+
+			if !utf8.ValidString(rendered) {
+				t.Fatalf("rendered failed apply comment contains invalid UTF-8")
+			}
+
+			for _, want := range []string{
+				"first-resource-line",
+				strings.TrimSpace(middleTruncationNotice),
+				"Error: failed to update virtual machine",
+				"with proxmox_virtual_environment_vm.app",
+			} {
+				if !strings.Contains(rendered, want) {
+					t.Fatalf("rendered failed apply comment missing %q", want)
+				}
+			}
+		},
+	)
+
+	t.Run(
+		"completed apply keeps prefix truncation over 60 KB",
+		func(t *testing.T) {
+			largeCompletedOutput := "Creating...\n" +
+				strings.Repeat("module.network.resource: Creating...\n", 2000) +
+				"Apply complete! Resources: 10 added, 0 changed, 0 destroyed.\n"
+
+			jobs := []trackedJob{
+				{
+					workspaceName: "app-prod",
+					workspaceID:   submitTestAlphaWSID,
+					jobID:         "92",
+					status:        reconcile.StatusCompleted,
+					counts: extractApplyCounts(
+						reconcile.StatusCompleted,
+						largeCompletedOutput,
+					),
+					output: largeCompletedOutput,
+				},
+			}
+
+			rendered := renderJobComment(
+				applyCommentMarker,
+				applyCommentHeading,
+				runKindApply,
+				"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+				testDashboardURL,
+				submitTestOrgID,
+				jobs,
+				true,
+			)
+
+			if len(rendered) > maxCommentBytes {
+				t.Fatalf("rendered length = %d, want <= %d", len(rendered), maxCommentBytes)
+			}
+
+			if !strings.Contains(rendered, strings.TrimSpace(truncationNotice)) {
+				t.Fatalf("rendered completed apply comment missing prefix truncation notice")
+			}
+
+			if strings.Contains(rendered, strings.TrimSpace(middleTruncationNotice)) {
+				t.Fatalf("rendered completed apply comment unexpectedly used middle truncation")
 			}
 		},
 	)
