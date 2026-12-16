@@ -47,9 +47,10 @@ type planConfig struct {
 // request, cancels superseded active plan jobs for the same pull request, and
 // posts results in a sticky pull request comment.
 //
-// Plan reads enrollments from origin/main, computes affected enabled
-// workspaces from merge-base(Base, Head) to Head, and returns immediately when
-// zero workspaces are affected and no existing plan comment is present.
+// Plan reads enrollments from origin/main, validates enrollments at Head,
+// computes affected enabled workspaces still enrolled at Head from
+// merge-base(Base, Head) to Head, and returns immediately when zero workspaces
+// are affected and no existing plan comment is present.
 //
 // Example: run PR plans against a checkout with pull request #42 metadata.
 //
@@ -72,6 +73,11 @@ func (service Service) Plan(ctx context.Context, request PlanRequest) error {
 		return err
 	}
 
+	headLoaded, err := readEnrollmentAtCommit(ctx, request.Checkout, headSHA)
+	if err != nil {
+		return err
+	}
+
 	repository, err := service.resolveRepository()
 	if err != nil {
 		return err
@@ -83,8 +89,9 @@ func (service Service) Plan(ctx context.Context, request PlanRequest) error {
 	}
 
 	targets := enabledDirectTargets(loaded.targets)
+	activeTargets := filterActiveHeadTargets(targets, enabledDirectTargets(headLoaded.targets))
 
-	affected, err := findAffectedPRTargets(ctx, request.Checkout, targets, baseSHA, headSHA)
+	affected, err := findAffectedPRTargets(ctx, request.Checkout, activeTargets, baseSHA, headSHA)
 	if err != nil {
 		return err
 	}
@@ -242,6 +249,22 @@ func (service Service) readPlanConfig(
 	}
 
 	return cfg, nil
+}
+
+func filterActiveHeadTargets(baseTargets []Target, headTargets []Target) []Target {
+	headRootByWorkspace := make(map[string]string, len(headTargets))
+	for _, entry := range headTargets {
+		headRootByWorkspace[entry.WorkspaceID] = entry.Root
+	}
+
+	active := make([]Target, 0, len(baseTargets))
+	for _, entry := range baseTargets {
+		if root, ok := headRootByWorkspace[entry.WorkspaceID]; ok && root == entry.Root {
+			active = append(active, entry)
+		}
+	}
+
+	return active
 }
 
 func findAffectedPRTargets(

@@ -13,6 +13,7 @@ import (
 
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	strictjson "sigs.k8s.io/json"
 )
 
@@ -345,6 +346,36 @@ func readEnrollmentAtBranch(
 		return enrollment{}, err
 	}
 
+	return readEnrollmentFromCommit(ctx, commit)
+}
+
+func readEnrollmentAtCommit(
+	ctx context.Context,
+	checkout string,
+	commitSHA string,
+) (enrollment, error) {
+	sha := canonicalCommit(commitSHA)
+	if sha == "" {
+		return enrollment{}, errRevision
+	}
+
+	source := gitSource{Directory: checkout}
+	repo, err := source.repository()
+	if err != nil {
+		return enrollment{}, err
+	}
+
+	commit, err := repo.CommitObject(plumbing.NewHash(sha))
+	if err != nil {
+		slog.ErrorContext(ctx, "read enrollment commit", "commit", sha, "err", err)
+
+		return enrollment{}, fmt.Errorf("read enrollment commit %s: %w", sha, err)
+	}
+
+	return readEnrollmentFromCommit(ctx, commit)
+}
+
+func readEnrollmentFromCommit(ctx context.Context, commit *object.Commit) (enrollment, error) {
 	tree, err := commit.Tree()
 	if err != nil {
 		return enrollment{}, fmt.Errorf("read tree at %s: %w", commit.Hash, err)
