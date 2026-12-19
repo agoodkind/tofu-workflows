@@ -226,3 +226,223 @@ func TestGitPromotionClaimsReviewedCommitsInOrder(t *testing.T) {
 		t.Fatalf("expected reviewed enrollment from worktree-config repository: %v", err)
 	}
 }
+
+func TestAffectedFilesetGlobMatching(t *testing.T) {
+	const (
+		workspaceRoot   = "opentofu/shared/cloudflare-tokens"
+		tokenFile       = "opentofu/onepassword/connect/cloudflare-token.json"
+		deepTokenFile   = "opentofu/a/b/c/cloudflare-token.json"
+		topTokenFile    = "opentofu/cloudflare-token.json"
+		unrelatedTFFile = "opentofu/onepassword/connect/tunnel.tf"
+	)
+
+	scenarios := []struct {
+		name            string
+		initialFiles    map[string]string
+		expectUnrelated bool
+	}{
+		{
+			name: "direct fileset matches token files only",
+			initialFiles: map[string]string{
+				workspaceRoot + "/main.tf": `locals {
+  token_files = fileset("${path.module}/../..", "*/**/cloudflare-token.json")
+}`,
+			},
+			expectUnrelated: false,
+		},
+		{
+			name: "cross-file locals with format root matches token files only",
+			initialFiles: map[string]string{
+				workspaceRoot + "/tokens.tf": `locals {
+  service_token_root_rel = "../.."
+  service_token_glob     = "*/**/cloudflare-token.json"
+  path_format            = "%s/%s"
+}`,
+				workspaceRoot + "/wiring.tf": `locals {
+  service_token_root  = format(local.path_format, path.module, local.service_token_root_rel)
+  service_token_files = fileset(local.service_token_root, local.service_token_glob)
+  service_tokens = {
+    for rel_path in local.service_token_files :
+    rel_path => jsondecode(file(format(local.path_format, local.service_token_root, rel_path)))
+  }
+}`,
+			},
+			expectUnrelated: false,
+		},
+		{
+			name: "cross-file locals with template root matches token files only",
+			initialFiles: map[string]string{
+				workspaceRoot + "/tokens.tf": `locals {
+  service_token_root = "${path.module}/../.."
+  service_token_glob = "*/**/cloudflare-token.json"
+  path_format        = "%s/%s"
+}`,
+				workspaceRoot + "/wiring.tf": `locals {
+  service_token_files = fileset(local.service_token_root, local.service_token_glob)
+  service_tokens = {
+    for rel_path in local.service_token_files :
+    rel_path => jsondecode(file(format(local.path_format, local.service_token_root, rel_path)))
+  }
+}`,
+			},
+			expectUnrelated: false,
+		},
+		{
+			name: "dynamic fileset pattern falls back to base directory prefix",
+			initialFiles: map[string]string{
+				workspaceRoot + "/tokens.tf": `locals {
+  service_token_root = "${path.module}/../.."
+}`,
+				workspaceRoot + "/wiring.tf": `locals {
+  service_token_files = fileset(local.service_token_root, var.token_glob)
+}`,
+			},
+			expectUnrelated: true,
+		},
+	}
+
+	for _, scenario := range scenarios {
+		t.Run(
+			scenario.name,
+			func(t *testing.T) {
+				local := t.TempDir()
+				repo, err := git.PlainInitWithOptions(
+					local,
+					&git.PlainInitOptions{
+						InitOptions: git.InitOptions{
+							DefaultBranch: plumbing.NewBranchReferenceName("main"),
+						},
+					},
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				worktree, err := repo.Worktree()
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				write := func(rel, body string) {
+					t.Helper()
+					full := filepath.Join(local, rel)
+					if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+						t.Fatal(err)
+					}
+
+					if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				commit := func() string {
+					t.Helper()
+					if err := worktree.AddWithOptions(&git.AddOptions{All: true}); err != nil {
+						t.Fatal(err)
+					}
+
+					hash, err := worktree.Commit(
+						"Update fileset fixture",
+						&git.CommitOptions{
+							Author: &object.Signature{
+								Name:  "Queue Test",
+								Email: "queue@example.invalid",
+								When:  time.Unix(0, 0),
+							},
+						},
+					)
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					return hash.String()
+				}
+
+				for rel, body := range scenario.initialFiles {
+					write(rel, body)
+				}
+
+				base := commit()
+				src := gitSource{
+					Directory:        local,
+					Root:             workspaceRoot,
+					Branch:           queueTestBranch,
+					allowLocalRemote: true,
+				}
+
+				write(unrelatedTFFile, `resource "null_resource" "unrelated" {}`)
+				unrelatedCommit := commit()
+				gotUnrelated, err := src.affected(t.Context(), base, unrelatedCommit)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if gotUnrelated != scenario.expectUnrelated {
+					t.Fatalf(
+						"unrelated .tf affected = %v, want %v",
+						gotUnrelated,
+						scenario.expectUnrelated,
+					)
+				}
+
+				write(topTokenFile, `{}`)
+				topCommit := commit()
+				gotTop, err := src.affected(t.Context(), unrelatedCommit, topCommit)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if gotTop != scenario.expectUnrelated {
+					t.Fatalf(
+						"top-level token file affected = %v, want %v",
+						gotTop,
+						scenario.expectUnrelated,
+					)
+				}
+
+				write(tokenFile, `{"service":"connect"}`)
+				addedCommit := commit()
+				gotAdded, err := src.affected(t.Context(), topCommit, addedCommit)
+				if err != nil || !gotAdded {
+					t.Fatalf("added token file affected = %v, err = %v; want true", gotAdded, err)
+				}
+
+				write(tokenFile, `{"service":"connect","version":2}`)
+				modifiedCommit := commit()
+				gotModified, err := src.affected(t.Context(), addedCommit, modifiedCommit)
+				if err != nil || !gotModified {
+					t.Fatalf(
+						"modified token file affected = %v, err = %v; want true",
+						gotModified,
+						err,
+					)
+				}
+
+				if _, err := worktree.Remove(tokenFile); err != nil {
+					t.Fatal(err)
+				}
+
+				deletedCommit := commit()
+				gotDeleted, err := src.affected(t.Context(), modifiedCommit, deletedCommit)
+				if err != nil || !gotDeleted {
+					t.Fatalf(
+						"deleted token file affected = %v, err = %v; want true",
+						gotDeleted,
+						err,
+					)
+				}
+
+				write(deepTokenFile, `{"service":"deep"}`)
+				deepCommit := commit()
+				gotDeep, err := src.affected(t.Context(), deletedCommit, deepCommit)
+				if err != nil || !gotDeep {
+					t.Fatalf(
+						"deep nested token file affected = %v, err = %v; want true",
+						gotDeep,
+						err,
+					)
+				}
+			},
+		)
+	}
+}

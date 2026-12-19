@@ -227,20 +227,29 @@ func (g gitSource) openCheckout(sharedObjectsOnly bool) (*git.Repository, error)
 	return repo, nil
 }
 
-func affects(files, dirs []string) bool {
+func affects(files, inputs []string) bool {
 	for _, file := range files {
-		for _, dir := range dirs {
-			if file != "" &&
-				(dir == repoRootPath || file == dir || strings.HasPrefix(
-					file,
-					dir+repoPathSeparator,
-				)) {
+		if file == "" {
+			continue
+		}
+
+		for _, input := range inputs {
+			if matchesInput(file, input) {
 				return true
 			}
 		}
 	}
 
 	return false
+}
+
+func matchesInput(file, input string) bool {
+	if isGlobInput(input) {
+		return matchGlob(input, file)
+	}
+
+	return input == repoRootPath || file == input ||
+		strings.HasPrefix(file, input+repoPathSeparator)
 }
 
 var (

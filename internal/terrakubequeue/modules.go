@@ -54,6 +54,8 @@ func (g gitSource) modulePaths(ctx context.Context, rootTree *object.Tree) ([]st
 			}
 		}
 
+		var parsedFiles []*hcl.File
+
 		for _, entry := range tree.Entries {
 			file := entry.Name
 			if !strings.HasSuffix(file, hclConfigExtension) &&
@@ -67,12 +69,12 @@ func (g gitSource) modulePaths(ctx context.Context, rootTree *object.Tree) ([]st
 				return nil, err
 			}
 
-			modules, dependencies, err := moduleSources(name, []byte(contents), dir, g.Root)
+			parsed, modules, err := parseModuleFile(name, []byte(contents))
 			if err != nil {
 				return nil, err
 			}
 
-			inputs = append(inputs, dependencies...)
+			parsedFiles = append(parsedFiles, parsed)
 
 			localModules, err := resolveLocalModules(ctx, dir, modules)
 			if err != nil {
@@ -81,6 +83,8 @@ func (g gitSource) modulePaths(ctx context.Context, rootTree *object.Tree) ([]st
 
 			pending = append(pending, localModules...)
 		}
+
+		inputs = append(inputs, moduleFileInputs(parsedFiles, dir, g.Root)...)
 	}
 
 	return inputs, nil
@@ -119,7 +123,7 @@ func resolveLocalModules(ctx context.Context, dir string, modules []string) ([]s
 	return pending, nil
 }
 
-func moduleSources(name string, contents []byte, dir, root string) ([]string, []string, error) {
+func parseModuleFile(name string, contents []byte) (*hcl.File, []string, error) {
 	parser := hclparse.NewParser()
 	var file *hcl.File
 	var diagnostics hcl.Diagnostics
@@ -166,5 +170,5 @@ func moduleSources(name string, contents []byte, dir, root string) ([]string, []
 		sources = append(sources, value.AsString())
 	}
 
-	return sources, fileInputs(file, dir, root), nil
+	return file, sources, nil
 }
