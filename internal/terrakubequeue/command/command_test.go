@@ -245,7 +245,6 @@ func clearSubmitActionEnv(t *testing.T) {
 
 	for _, key := range []string{
 		checkoutPathEnv,
-		targetCommitEnv,
 		githubWorkspaceEnv,
 		githubEventNameEnv,
 		githubEventPathEnv,
@@ -270,8 +269,6 @@ func TestQueueSubmitDeclarativeGitHubActionsMode(t *testing.T) {
 	beforeSHA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	afterSHA := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	githubSHA := "cccccccccccccccccccccccccccccccccccccccc"
-	inputSHA := "dddddddddddddddddddddddddddddddddddddddd"
-	overrideSHA := "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 	workspaceDir := filepath.Join(t.TempDir(), "workspace")
 	absoluteDir := filepath.Join(t.TempDir(), "absolute-checkout")
 
@@ -318,43 +315,6 @@ func TestQueueSubmitDeclarativeGitHubActionsMode(t *testing.T) {
 			},
 			eventBody:    `{"before":"","after":""}`,
 			wantCheckout: absoluteDir,
-			wantBase:     githubSHA,
-			wantHead:     githubSHA,
-		},
-		{
-			name: "workflow_dispatch with explicit TERRAKUBE_TARGET_COMMIT",
-			env: map[string]string{
-				githubWorkspaceEnv: workspaceDir,
-				githubEventNameEnv: workflowDispatchEvent,
-				targetCommitEnv:    "  " + overrideSHA + "  ",
-				githubSHAEnv:       githubSHA,
-			},
-			eventBody:    `{"inputs":{"commit":"` + inputSHA + `"}}`,
-			wantCheckout: workspaceDir,
-			wantBase:     overrideSHA,
-			wantHead:     overrideSHA,
-		},
-		{
-			name: "workflow_dispatch with inputs.commit in event JSON",
-			env: map[string]string{
-				githubWorkspaceEnv: workspaceDir,
-				githubEventNameEnv: workflowDispatchEvent,
-				githubSHAEnv:       githubSHA,
-			},
-			eventBody:    `{"inputs":{"commit":"` + inputSHA + `"}}`,
-			wantCheckout: workspaceDir,
-			wantBase:     inputSHA,
-			wantHead:     inputSHA,
-		},
-		{
-			name: "workflow_dispatch falls back to GITHUB_SHA",
-			env: map[string]string{
-				githubWorkspaceEnv: workspaceDir,
-				githubEventNameEnv: workflowDispatchEvent,
-				githubSHAEnv:       githubSHA,
-			},
-			eventBody:    `{"inputs":{}}`,
-			wantCheckout: workspaceDir,
 			wantBase:     githubSHA,
 			wantHead:     githubSHA,
 		},
@@ -421,7 +381,7 @@ func TestQueueSubmitDeclarativeErrors(t *testing.T) {
 			name: "missing checkout path and workspace",
 			env: map[string]string{
 				checkoutPathEnv:    ".",
-				githubEventNameEnv: workflowDispatchEvent,
+				githubEventNameEnv: pushEventName,
 				githubSHAEnv:       "cccccccccccccccccccccccccccccccccccccccc",
 			},
 			wantErr: errCheckoutPath,
@@ -435,12 +395,13 @@ func TestQueueSubmitDeclarativeErrors(t *testing.T) {
 			wantErr: errMissingEventPath,
 		},
 		{
-			name: "workflow_dispatch missing commit and GITHUB_SHA",
+			name: "reject manual dispatch even with a valid commit",
 			env: map[string]string{
 				githubWorkspaceEnv: workspaceDir,
-				githubEventNameEnv: workflowDispatchEvent,
+				githubEventNameEnv: "workflow_dispatch",
+				githubSHAEnv:       "cccccccccccccccccccccccccccccccccccccccc",
 			},
-			wantErr: errMissingCommit,
+			wantErr: errUnsupportedEvent,
 		},
 	} {
 		t.Run(

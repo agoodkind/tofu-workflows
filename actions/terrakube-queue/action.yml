@@ -2,10 +2,6 @@
 name: Queue Terrakube deployments
 description: Queue Terrakube deployment jobs in merge order for affected workspaces.
 inputs:
-  commit:
-    description: Target commit SHA for manual workflow_dispatch runs.
-    required: false
-    default: ''
   path:
     description: Checkout path relative to GITHUB_WORKSPACE or an absolute path.
     required: false
@@ -28,7 +24,6 @@ runs:
     - shell: bash
       working-directory: ${{ github.action_path }}/../..
       env:
-        TERRAKUBE_TARGET_COMMIT: ${{ inputs.commit }}
         TERRAKUBE_CHECKOUT_PATH: ${{ inputs.path }}
         TERRAKUBE_COMMENT_PR: ${{ inputs.comment-pr }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
