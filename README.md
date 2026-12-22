@@ -1,6 +1,6 @@
 # Tofu Workflows
 
-`tofu-workflows` provides OpenTofu workspace validation, Terrakube deployment queue automation, and release manifest updates under a single command-line tool and four GitHub Actions composite actions.
+`tofu-workflows` provides OpenTofu workspace validation, Terrakube deployment queue automation, and release manifest updates under a single command-line tool and five GitHub Actions composite actions.
 
 ## Validate workspaces with the composite action
 
@@ -101,6 +101,28 @@ Plan action inputs:
 | --- | --- | --- |
 | `path` | `.` | Checkout path relative to `GITHUB_WORKSPACE` or an absolute path |
 | `github-token` | `${{ github.token }}` | GitHub token used to read and update pull request comments |
+
+## Publish from an application repository
+
+Call the [publication action](actions/terrakube-publish/action.yml) after the application publishes its images and charts. The caller supplies a JSON object with the image digests. The action reads the configuration repository on main and updates direct deployments for the calling repository and commit.
+
+Use a GitHub App with permission to write contents in the configuration repository. Restrict the caller's release environment to main.
+
+```yaml
+jobs:
+  publish:
+    needs: images
+    environment: image-updates
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - uses: agoodkind/tofu-workflows/actions/terrakube-publish@main
+        with:
+          repository: configs
+          app-id: ${{ vars.CONFIGS_IMAGE_UPDATER_APP_ID }}
+          private-key: ${{ secrets.CONFIGS_IMAGE_UPDATER_PRIVATE_KEY }}
+          digests: ${{ needs.images.outputs.digests }}
+```
 
 ## Update release manifests with the composite action
 

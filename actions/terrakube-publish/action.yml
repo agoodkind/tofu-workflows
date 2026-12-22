@@ -1,0 +1,44 @@
+# This action lets application releases update direct deployments in a configuration repository under the same owner.
+name: Publish a Terrakube release
+description: Update direct release manifests for the calling repository and commit.
+inputs:
+  repository:
+    description: Configuration repository name without the owner.
+    required: true
+  app-id:
+    description: GitHub App ID for configuration updates.
+    required: true
+  private-key:
+    description: Private key for the configuration GitHub App.
+    required: true
+  digests:
+    description: JSON object mapping release keys to immutable image digests.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Authorize manifest updates
+      id: app-token
+      uses: actions/create-github-app-token@v3
+      with:
+        app-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: ${{ github.repository_owner }}
+        repositories: ${{ inputs.repository }}
+        permission-contents: write
+    - name: Read configuration from main
+      uses: actions/checkout@v7
+      with:
+        repository: ${{ github.repository_owner }}/${{ inputs.repository }}
+        ref: main
+        path: terrakube-config
+        token: ${{ steps.app-token.outputs.token }}
+        persist-credentials: false
+    - uses: agoodkind/tofu-workflows/actions/terrakube-release@main
+      with:
+        github-token: ${{ steps.app-token.outputs.token }}
+        directory: terrakube-config
+        repository: ${{ github.repository_owner }}/${{ inputs.repository }}
+        source-repository: ${{ github.repository }}
+        commit: ${{ github.sha }}
+        digests: ${{ inputs.digests }}
