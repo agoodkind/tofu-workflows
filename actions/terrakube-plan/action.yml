@@ -47,12 +47,21 @@ runs:
         TERRAKUBE_PLAN_OWNER: ${{ steps.prepare.outputs.owner }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: go run ./cmd/tofu-workflows queue plan
-    - name: Report interrupted plan
-      if: (failure() || cancelled()) && steps.prepare.outputs.id != ''
+    - name: Report failed plan
+      if: failure() && !cancelled() && steps.prepare.outputs.id != ''
       shell: bash
       working-directory: ${{ github.action_path }}
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         TERRAKUBE_PLAN_COMMENT_ID: ${{ steps.prepare.outputs.id }}
-        TERRAKUBE_PLAN_CANCELLED: ${{ cancelled() }}
+        TERRAKUBE_PLAN_CANCELLED: 'false'
+      run: node comment.cjs finish
+    - name: Report cancelled plan
+      if: cancelled() && steps.prepare.outputs.id != ''
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        TERRAKUBE_PLAN_COMMENT_ID: ${{ steps.prepare.outputs.id }}
+        TERRAKUBE_PLAN_CANCELLED: 'true'
       run: node comment.cjs finish
