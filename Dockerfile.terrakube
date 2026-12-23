@@ -6,7 +6,17 @@ RUN tar -xzf "/tmp/gh-${TARGETARCH}.tar.gz" -C /tmp --strip-components=2 --wildc
 
 FROM docker.io/1password/op:2.43.0@sha256:8e751969bdf5aa4e809486b1c49f5aff7ef342e0e4eabe7abbfc233c22543524 AS onepassword
 
-FROM docker.io/azbuilder/executor:2.34.3@sha256:815bade5764fad24a293157516ad87f5fb611d129020b6facfdca42c75be82ff
+FROM docker.io/azbuilder/executor:2.34.3@sha256:815bade5764fad24a293157516ad87f5fb611d129020b6facfdca42c75be82ff AS executor
+
+FROM --platform=$BUILDPLATFORM docker.io/library/eclipse-temurin:25-jdk@sha256:a3004be8af9de358fb952d3535a3c3475d16d32430b9dff29f91a6fb8f9c8677 AS state-path
+WORKDIR /build
+COPY --from=executor /workspace/BOOT-INF/ ./BOOT-INF/
+COPY terrakube/ClusterStatePathService.java terrakube/ClusterStatePathTest.java ./
+RUN javac -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d . ClusterStatePathService.java ClusterStatePathTest.java
+RUN java -cp '.:BOOT-INF/classes:BOOT-INF/lib/*' test.ClusterStatePathTest
+
+FROM executor
+COPY --from=state-path /build/io/ /workspace/BOOT-INF/classes/io/
 COPY --from=ghcr.io/opentofu/opentofu:1.13.13@sha256:d81dd6c4c57a513130c322e491ee88aa0524ff210e84a0b2f117f36f789bcf5a /usr/local/bin/tofu /usr/local/bin/tofu
 COPY --from=github-cli /tmp/gh /usr/local/bin/gh
 COPY --from=onepassword /usr/local/bin/op /usr/local/bin/op
