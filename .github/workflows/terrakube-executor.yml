@@ -3,7 +3,6 @@ name: Publish Terrakube executor
 on:
   push:
     branches: [main]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,12 +10,10 @@ permissions:
 
 concurrency:
   group: terrakube-executor
-  cancel-in-progress: false
   queue: max
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -31,15 +28,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/setup-buildx-action@v4
-      - name: Read current main revision
-        id: main
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main"
-          --jq '"sha=" + .object.sha' >> "$GITHUB_OUTPUT"
       - name: Publish executor image
-        if: steps.main.outputs.sha == github.sha
         uses: docker/build-push-action@v7
         with:
           context: .
