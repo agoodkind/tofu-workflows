@@ -525,6 +525,8 @@ func (service Service) commentApplyStep(
 		return err
 	}
 
+	service.annotateStateFailures(cfg, jobs)
+
 	finalBody := renderJobComment(
 		applyCommentMarker,
 		applyCommentHeading,
@@ -595,6 +597,7 @@ func populateApplyJobOutputs(
 		jobs[index].counts = extractApplyCounts(jobs[index].status, cleaned)
 		if fromApply {
 			jobs[index].output = trimApplyOutput(cleaned)
+			jobs[index].stateFailure = stateFailureNotice(jobs[index].status, cleaned)
 		} else {
 			jobs[index].output = trimPlanOutput(cleaned)
 		}

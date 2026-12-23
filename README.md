@@ -196,7 +196,9 @@ Available queue commands:
 | `tofu-workflows queue submit` | `[<checkout> <base> <head>]` | Queues Terrakube commit jobs in first-parent merge order for affected enabled targets with a `workspace_id`, skipping commits that already have a matching job, and optionally posts post-merge apply comments when `--comment-pr` or `TERRAKUBE_COMMENT_PR=true` is set |
 | `tofu-workflows queue plan` | `[<checkout> <base> <head> <branch> <pr-number>]` | Cancels superseded active pull request plan jobs, runs plan-only jobs for affected enabled workspaces, and updates a sticky pull request comment |
 
-The queue action accepts only push events. It compares the event's before and after commits in first-parent order. To retry a failed deployment, rerun the original push workflow. The queue reuses active and successful jobs for the same workspace and commit.
+The queue action accepts only push events. It compares the event's before and after commits in first-parent order. The queue reuses active and successful jobs for the same workspace and commit.
+
+When an apply reports a failed state write, the infrastructure may already have changed. Compare remote state with the live resources before rerunning the original push workflow. With `comment-pr` enabled, the queue identifies the affected workspace in the Actions error annotation and the apply report. It includes the HTTP status when OpenTofu reports one and links to the run when a dashboard URL is configured.
 
 When `tofu-workflows queue plan` runs without positional arguments, it reads the checkout directory from `TERRAKUBE_CHECKOUT_PATH` and `GITHUB_WORKSPACE` and reads `pull_request.number`, `pull_request.base.sha`, `pull_request.head.sha`, and `pull_request.head.ref` from `GITHUB_EVENT_PATH` on `pull_request` events.
 
