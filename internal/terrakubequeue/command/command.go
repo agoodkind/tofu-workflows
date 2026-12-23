@@ -38,14 +38,12 @@ const (
 	submitArgCount          = 3
 	planArgCount            = 5
 	checkoutPathEnv         = "TERRAKUBE_CHECKOUT_PATH"
-	targetCommitEnv         = "TERRAKUBE_TARGET_COMMIT"
 	githubWorkspaceEnv      = "GITHUB_WORKSPACE"
 	githubEventNameEnv      = "GITHUB_EVENT_NAME"
 	githubEventPathEnv      = "GITHUB_EVENT_PATH"
 	githubSHAEnv            = "GITHUB_SHA"
 	currentDirectoryPath    = "."
 	pushEventName           = "push"
-	workflowDispatchEvent   = "workflow_dispatch"
 	pullRequestEventName    = "pull_request"
 	zeroCommitSHA           = "0000000000000000000000000000000000000000"
 )
@@ -78,11 +76,8 @@ var (
 )
 
 type githubEventPayload struct {
-	Before string `json:"before"`
-	After  string `json:"after"`
-	Inputs struct {
-		Commit string `json:"commit"`
-	} `json:"inputs"`
+	Before      string `json:"before"`
+	After       string `json:"after"`
 	PullRequest struct {
 		Number int `json:"number"`
 		Base   struct {
@@ -119,17 +114,11 @@ type Operations interface {
 //   - submit queues commit jobs from explicit arguments or CI metadata.
 //   - plan runs pull request plan-only jobs and updates the PR comment.
 //
-// Example: with GITHUB_WORKSPACE="/work/configs",
-// GITHUB_EVENT_NAME="workflow_dispatch", and
-// TERRAKUBE_TARGET_COMMIT="0123456789abcdef0123456789abcdef01234567",
-// running submit with zero positional arguments calls
-// operations.Submit(ctx, "/work/configs", targetSHA, targetSHA). Passing
-// explicit arguments bypasses the GitHub Actions environment lookup:
+// Example: a push event specifies the commit range for the queue.
 //
-//	cmd := command.New(service)
-//	cmd.SetArgs([]string{"submit"})
-//	// Invokes service.Submit(ctx, "/work/configs", targetSHA, targetSHA).
-//	err := cmd.ExecuteContext(ctx)
+//	Input: {"before":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+//	        "after":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+//	Result: the queue requests jobs through commit bbbbbbb.
 func New(operations Operations) *cobra.Command {
 	root := &cobra.Command{
 		Use:   rootUsage,
@@ -466,12 +455,7 @@ func resolveCheckoutDir(getenv func(string) string) (string, error) {
 
 func resolveCommitRange(ctx context.Context, getenv func(string) string) (string, string, error) {
 	eventName := strings.TrimSpace(getenv(githubEventNameEnv))
-	switch eventName {
-	case pushEventName:
-		return resolvePushRange(ctx, getenv)
-	case workflowDispatchEvent:
-		return resolveDispatchRange(ctx, getenv)
-	default:
+	if eventName != pushEventName {
 		slog.ErrorContext(
 			ctx,
 			"unsupported GitHub Actions event",
@@ -483,6 +467,8 @@ func resolveCommitRange(ctx context.Context, getenv func(string) string) (string
 
 		return "", "", fmt.Errorf("%w: %q", errUnsupportedEvent, eventName)
 	}
+
+	return resolvePushRange(ctx, getenv)
 }
 
 func resolvePushRange(ctx context.Context, getenv func(string) string) (string, string, error) {
@@ -511,31 +497,6 @@ func resolvePushRange(ctx context.Context, getenv func(string) string) (string, 
 	}
 
 	return base, head, nil
-}
-
-func resolveDispatchRange(ctx context.Context, getenv func(string) string) (string, string, error) {
-	target := strings.TrimSpace(getenv(targetCommitEnv))
-	if target == "" {
-		eventPath := strings.TrimSpace(getenv(githubEventPathEnv))
-		if eventPath != "" {
-			payload, err := readGitHubEvent(ctx, eventPath)
-			if err != nil {
-				return "", "", err
-			}
-
-			target = strings.TrimSpace(payload.Inputs.Commit)
-		}
-	}
-
-	if target == "" {
-		target = strings.TrimSpace(getenv(githubSHAEnv))
-	}
-
-	if target == "" {
-		return "", "", errMissingCommit
-	}
-
-	return target, target, nil
 }
 
 func readGitHubEvent(ctx context.Context, eventPath string) (githubEventPayload, error) {

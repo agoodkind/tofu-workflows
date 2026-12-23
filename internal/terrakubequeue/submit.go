@@ -32,11 +32,10 @@ type commentPRContextKey struct{}
 // sticky comment on each commit's merged pull request. Passing enabled=false
 // disables pull request commenting even when TERRAKUBE_COMMENT_PR=true.
 //
-// Example: enable post-merge apply comments for one Submit invocation.
+// Example: an explicit flag overrides the environment for one run.
 //
-//	ctx := terrakubequeue.WithCommentPR(ctx, true)
-//	err := service.Submit(ctx, "./configs", baseSHA, headSHA)
-//	fmt.Println(err) // <nil> after polling and commenting on the merged PR
+//	Input: TERRAKUBE_COMMENT_PR=false, --comment-pr=true
+//	Result: Submit waits for the apply and updates the merged pull request.
 func WithCommentPR(ctx context.Context, enabled bool) context.Context {
 	return context.WithValue(ctx, commentPRContextKey{}, enabled)
 }
@@ -44,10 +43,10 @@ func WithCommentPR(ctx context.Context, enabled bool) context.Context {
 // CommentPR reports whether WithCommentPR set an explicit comment-pr override
 // on ctx.
 //
-// Example: inspect whether a caller passed an explicit --comment-pr flag.
+// Example: a caller explicitly disables comments.
 //
-//	enabled, overridden := terrakubequeue.CommentPR(terrakubequeue.WithCommentPR(ctx, false))
-//	fmt.Println(enabled, overridden) // false true
+//	Input: --comment-pr=false
+//	Result: false, true
 func CommentPR(ctx context.Context) (bool, bool) {
 	value, ok := ctx.Value(commentPRContextKey{}).(bool)
 
@@ -69,8 +68,8 @@ type submitConfig struct {
 }
 
 // Submit queues native Terrakube jobs with commit IDs in Git merge order for
-// enabled workspaces with changed files or imported modules between base and
-// head on main.
+// workspaces that a commit enables or changes. Each commit supplies its own
+// roots and shared inputs. Current main authorizes the workspace and API.
 //
 // Submit skips commits that already have a matching Terrakube job. When base
 // equals head, Submit compares head against its first parent. Submit reads
@@ -78,14 +77,11 @@ type submitConfig struct {
 // reviewed enrollment's terrakube configuration, and reads the repository from
 // PROMOTION_GITHUB_REPOSITORY or GITHUB_REPOSITORY.
 //
-// Example: commit A edits a shared module that alpha imports, and commit B
-// edits opentofu/beta/main.tf directly while TERRAKUBE_API_URL is unset and
-// enrollments.json provides terrakube.api_url.
+// Example: commit A changes a shared module that alpha imports. Commit B
+// enables beta without editing its files.
 //
-//	// First call queues alpha at commitA and beta at commitB; second call skips both.
-//	firstErr := service.Submit(ctx, "./configs", baseSHA, commitB)
-//	replayErr := service.Submit(ctx, "./configs", baseSHA, commitB)
-//	fmt.Println(firstErr, replayErr) // <nil> <nil>
+//	Input: commits A and B
+//	Result: one job for alpha at A and one for beta at B
 func (service Service) Submit(ctx context.Context, checkout, base, head string) error {
 	baseSHA := canonicalCommit(base)
 	headSHA := canonicalCommit(head)
@@ -129,7 +125,6 @@ func (service Service) Submit(ctx context.Context, checkout, base, head string) 
 		if err := service.submitStep(
 			ctx,
 			repo,
-			checkout,
 			cfg,
 			targets,
 			verified,
@@ -231,7 +226,6 @@ func enabledDirectTargets(entries []Target) []Target {
 func (service Service) submitStep(
 	ctx context.Context,
 	repo *git.Repository,
-	checkout string,
 	cfg submitConfig,
 	targets []Target,
 	verified map[string]bool,
@@ -240,17 +234,12 @@ func (service Service) submitStep(
 ) error {
 	var jobs []trackedJob
 
-	for _, entry := range targets {
-		source := gitSource{Directory: checkout, Root: entry.Root, Shared: entry.Shared}
-		affected, err := source.affectedInRepository(ctx, repo, step.base, step.head)
-		if err != nil {
-			return err
-		}
+	selected, err := step.affectedTargets(ctx, repo, targets)
+	if err != nil {
+		return err
+	}
 
-		if !affected {
-			continue
-		}
-
+	for _, entry := range selected {
 		job, err := service.submitWorkspaceCommit(ctx, cfg, entry, verified, step.head)
 		if err != nil {
 			return err

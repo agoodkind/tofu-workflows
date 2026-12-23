@@ -1,6 +1,6 @@
 # Tofu Workflows
 
-`tofu-workflows` provides OpenTofu workspace validation, Terrakube deployment queue automation, and release manifest updates under a single command-line tool and four GitHub Actions composite actions.
+`tofu-workflows` provides OpenTofu workspace validation, Terrakube deployment queue automation, and release manifest updates under a single command-line tool and five GitHub Actions composite actions.
 
 ## Validate workspaces with the composite action
 
@@ -62,13 +62,12 @@ jobs:
           path: '.'
 ```
 
-The queue action accepts four optional inputs.
+The queue action accepts three optional inputs.
 
 Queue action inputs:
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `commit` | `''` | Target commit SHA for manual `workflow_dispatch` runs |
 | `path` | `.` | Checkout path relative to `GITHUB_WORKSPACE` or an absolute path |
 | `comment-pr` | `'false'` | Wait for submitted apply jobs and post results on merged pull requests |
 | `github-token` | `${{ github.token }}` | GitHub token used to look up merged pull requests and update comments |
@@ -102,6 +101,28 @@ Plan action inputs:
 | --- | --- | --- |
 | `path` | `.` | Checkout path relative to `GITHUB_WORKSPACE` or an absolute path |
 | `github-token` | `${{ github.token }}` | GitHub token used to read and update pull request comments |
+
+## Publish from an application repository
+
+Call the [publication action](actions/terrakube-publish/action.yml) after the application publishes its images and charts. The caller supplies a JSON object with the image digests. The action reads the configuration repository on main and updates direct deployments for the calling repository and commit.
+
+Use a GitHub App with permission to write contents in the configuration repository. Restrict the caller's release environment to main.
+
+```yaml
+jobs:
+  publish:
+    needs: images
+    environment: image-updates
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - uses: agoodkind/tofu-workflows/actions/terrakube-publish@main
+        with:
+          repository: configs
+          app-id: ${{ vars.CONFIGS_IMAGE_UPDATER_APP_ID }}
+          private-key: ${{ secrets.CONFIGS_IMAGE_UPDATER_PRIVATE_KEY }}
+          digests: ${{ needs.images.outputs.digests }}
+```
 
 ## Update release manifests with the composite action
 
@@ -161,7 +182,7 @@ The command reads `GH_TOKEN` before `GITHUB_TOKEN` when authenticating GitHub re
 
 ## Queue commands
 
-`tofu-workflows queue` reads reviewed deployment enrollments from `.github/terrakube/enrollments.json` on `origin/main` and submits Terrakube jobs in Git first-parent merge order.
+For each commit on main, `queue submit` compares its enrollment file with its first parent's file. Enabling a workspace starts an apply even when the workspace files did not change. For other workspaces, the queue checks the roots and shared inputs from that commit. Current main supplies the API settings and must still enable the same workspace ID at the same root.
 
 The `queue` command exposes five verb subcommands for GitHub Actions workflows and local tooling.
 
@@ -175,10 +196,7 @@ Available queue commands:
 | `tofu-workflows queue submit` | `[<checkout> <base> <head>]` | Queues Terrakube commit jobs in first-parent merge order for affected enabled targets with a `workspace_id`, skipping commits that already have a matching job, and optionally posts post-merge apply comments when `--comment-pr` or `TERRAKUBE_COMMENT_PR=true` is set |
 | `tofu-workflows queue plan` | `[<checkout> <base> <head> <branch> <pr-number>]` | Cancels superseded active pull request plan jobs, runs plan-only jobs for affected enabled workspaces, and updates a sticky pull request comment |
 
-When `tofu-workflows queue submit` runs without positional arguments, it reads the checkout directory from `TERRAKUBE_CHECKOUT_PATH` and `GITHUB_WORKSPACE`, and determines the commit range from the GitHub Actions event:
-
-1. On `push` events, it reads `before` and `after` from `GITHUB_EVENT_PATH`, using `GITHUB_SHA` when `after` is empty and comparing `after` against its first parent when `before` is empty or all zeros.
-2. On `workflow_dispatch` events, it reads `TERRAKUBE_TARGET_COMMIT`, `inputs.commit` in `GITHUB_EVENT_PATH`, or `GITHUB_SHA`, and compares that commit against its first parent.
+The queue action accepts only push events. It compares the event's before and after commits in first-parent order. To retry a failed deployment, rerun the original push workflow. The queue reuses active and successful jobs for the same workspace and commit.
 
 When `tofu-workflows queue plan` runs without positional arguments, it reads the checkout directory from `TERRAKUBE_CHECKOUT_PATH` and `GITHUB_WORKSPACE` and reads `pull_request.number`, `pull_request.base.sha`, `pull_request.head.sha`, and `pull_request.head.ref` from `GITHUB_EVENT_PATH` on `pull_request` events.
 
