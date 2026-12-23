@@ -428,6 +428,20 @@ func (mock *mockGitHubHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.Method == http.MethodGet && strings.HasPrefix(subPath, "/issues/comments/") {
+		for _, comment := range mock.comments {
+			if subPath == fmt.Sprintf("/issues/comments/%d", comment.ID) {
+				_ = json.NewEncoder(w).Encode(comment)
+
+				return
+			}
+		}
+
+		http.NotFound(w, r)
+
+		return
+	}
+
 	if r.Method == http.MethodPatch && strings.HasPrefix(subPath, "/issues/comments/") {
 		var payload mockGitHubCommentPayload
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
@@ -526,6 +540,15 @@ func commitOnBranch(
 	return commitBranchChanges(t, fixture, branchName, create, files, nil, message)
 }
 
+func prepareTestComment(mock *mockGitHubHTTP, head string) string {
+	owner := "<!-- terrakube-plan-run:42:1:" + head + " -->"
+	mock.comments = []mockGitHubComment{
+		{ID: 101, Body: planCommentMarker + "\n" + owner + "\n⏳ Preparing plan"},
+	}
+
+	return owner
+}
+
 func TestPlanZeroAffectedWithoutExistingCommentMakesNoTerrakubeOrPostCalls(t *testing.T) {
 	fixture := createSubmitFixture(t)
 	prHead := commitOnBranch(
@@ -564,7 +587,7 @@ func TestPlanZeroAffectedWithoutExistingCommentMakesNoTerrakubeOrPostCalls(t *te
 			return testPlanOIDCToken, nil
 		},
 		HTTPClient: tkServer.Client(),
-		Wait:       func(context.Context) error { return nil },
+		WaitPlan:   func(context.Context) error { return nil },
 	})
 
 	err := service.Plan(
@@ -591,6 +614,82 @@ func TestPlanZeroAffectedWithoutExistingCommentMakesNoTerrakubeOrPostCalls(t *te
 			ghMock.postCount,
 			ghMock.patchCount,
 		)
+	}
+}
+
+func TestPreparedPlanWithoutChanges(t *testing.T) {
+	fixture := createSubmitFixture(t)
+	head := commitOnBranch(
+		t,
+		fixture,
+		testPRFeatureBranch,
+		true,
+		map[string]string{submitTestUnrelatedFile: "docs"},
+		"Edit docs",
+	)
+	mock := newMockGitHubHTTP()
+	owner := prepareTestComment(mock, head)
+	server := httptest.NewServer(mock)
+	defer server.Close()
+
+	env := map[string]string{
+		githubRepositoryEnv: submitTestRepoName,
+		githubAuthEnv:       testGitHubToken,
+		githubAPIURLEnv:     server.URL,
+		planOwnerEnv:        owner,
+		planCommentIDEnv:    "101",
+		planCommentNewEnv:   "true",
+	}
+	service := NewService(Dependencies{
+		Environment: func(key string) string { return env[key] },
+		HTTPClient:  server.Client(),
+	})
+	request := PlanRequest{
+		Checkout: fixture.local,
+		Base:     fixture.alphaEdit,
+		Head:     head,
+		Branch:   testPRFeatureBranch,
+		PRNumber: testPRNumber,
+	}
+	if err := service.Plan(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	if mock.postCount != 0 || mock.patchCount != 1 ||
+		!strings.Contains(mock.comments[0].Body, "zero enrolled workspaces") {
+		t.Fatalf("expected an empty result on the preparation comment, got %v", mock.comments)
+	}
+}
+
+func TestSupersededPlanCannotReplaceNewerProgress(t *testing.T) {
+	mock := newMockGitHubHTTP()
+	owner := prepareTestComment(mock, "abc")
+	server := httptest.NewServer(mock)
+	defer server.Close()
+	env := map[string]string{
+		githubAuthEnv:    testGitHubToken,
+		githubAPIURLEnv:  server.URL,
+		planOwnerEnv:     owner,
+		planCommentIDEnv: "101",
+	}
+	getenv := func(key string) string { return env[key] }
+	client, err := newGitHubClient(getenv, submitTestRepoName, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewService(Dependencies{Environment: getenv})
+	comment, err := service.findPlanComment(t.Context(), client, testPRNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mock.mu.Lock()
+	prepareTestComment(mock, "def")
+	mock.mu.Unlock()
+	err = comment.publish(t.Context(), "old result")
+	if !errors.Is(err, errPlanSuperseded) || mock.patchCount != 0 {
+		t.Fatalf("superseded run wrote %d updates, error %v", mock.patchCount, err)
 	}
 }
 
@@ -664,7 +763,7 @@ func TestPlanZeroAffectedWithPriorCommentCancelsSupersededAndUpdatesComment(t *t
 			return testPlanOIDCToken, nil
 		},
 		HTTPClient: tkServer.Client(),
-		Wait:       func(context.Context) error { return nil },
+		WaitPlan:   func(context.Context) error { return nil },
 	})
 
 	err := service.Plan(
@@ -802,7 +901,7 @@ func TestPlanCancelsSupersededReusesMatchingUsesMergeBaseAndRendersCleanDiff(t *
 			return testPlanOIDCToken, nil
 		},
 		HTTPClient: tkServer.Client(),
-		Wait: func(context.Context) error {
+		WaitPlan: func(context.Context) error {
 			waitCalls++
 
 			return nil
@@ -841,9 +940,9 @@ func TestPlanCancelsSupersededReusesMatchingUsesMergeBaseAndRendersCleanDiff(t *
 		t.Fatalf("expected at least 2 poll waits, got %d", waitCalls)
 	}
 
-	if ghMock.postCount != 1 || ghMock.patchCount != 1 {
+	if ghMock.postCount != 1 || ghMock.patchCount != 2 {
 		t.Fatalf(
-			"expected 1 post + 1 patch, got post=%d patch=%d",
+			"expected 1 post + 2 patches, got post=%d patch=%d",
 			ghMock.postCount,
 			ghMock.patchCount,
 		)
@@ -926,7 +1025,7 @@ func TestPlanReusesExistingActiveJobForHeadCommit(t *testing.T) {
 		Environment: func(key string) string { return env[key] },
 		Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
 		HTTPClient:  tkServer.Client(),
-		Wait: func(context.Context) error {
+		WaitPlan: func(context.Context) error {
 			return errors.New("should not wait for already terminal job")
 		},
 	})
@@ -943,6 +1042,10 @@ func TestPlanReusesExistingActiveJobForHeadCommit(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatalf("plan reuse existing job: %v", err)
+	}
+
+	if len(ghMock.commentBodies) != 1 {
+		t.Fatalf("expected only the completed result, got %v", ghMock.commentBodies)
 	}
 
 	if len(tkMock.submitted) != 0 || len(tkMock.discarded) != 0 {
@@ -1013,7 +1116,7 @@ func TestPlanDoesNotReuseFailedJobForHeadCommit(t *testing.T) {
 		Environment: func(key string) string { return env[key] },
 		Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
 		HTTPClient:  tkServer.Client(),
-		Wait:        func(context.Context) error { return nil },
+		WaitPlan:    func(context.Context) error { return nil },
 	})
 
 	err := service.Plan(
@@ -1082,20 +1185,21 @@ func TestPlanReturnsErrorAfterUpdatingCommentOnFailureAndTruncatesHugeOutput(t *
 	defer ghServer.Close()
 
 	env := map[string]string{
-		githubRepositoryEnv: submitTestRepoName,
-		githubAuthEnv:       testGitHubToken,
-		githubAPIURLEnv:     ghServer.URL,
-		apiURLEnv:           tkServer.URL + "/api/v1",
-		organizationIDEnv:   submitTestOrgID,
-		templateIDEnv:       submitTestTemplateID,
-		planTemplateIDEnv:   testPlanTemplateID,
+		"TERRAKUBE_PLAN_RUN_URL": "https://example.org/runs/42",
+		githubRepositoryEnv:      submitTestRepoName,
+		githubAuthEnv:            testGitHubToken,
+		githubAPIURLEnv:          ghServer.URL,
+		apiURLEnv:                tkServer.URL + "/api/v1",
+		organizationIDEnv:        submitTestOrgID,
+		templateIDEnv:            submitTestTemplateID,
+		planTemplateIDEnv:        testPlanTemplateID,
 	}
 
 	service := NewService(Dependencies{
 		Environment: func(key string) string { return env[key] },
 		Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
 		HTTPClient:  tkServer.Client(),
-		Wait:        func(context.Context) error { return nil },
+		WaitPlan:    func(context.Context) error { return nil },
 	})
 
 	err := service.Plan(
@@ -1121,7 +1225,8 @@ func TestPlanReturnsErrorAfterUpdatingCommentOnFailureAndTruncatesHugeOutput(t *
 		t.Fatalf("comment size %d exceeds cap %d", len(body), testMaxCommentCeiling)
 	}
 
-	if !strings.Contains(body, "| `alpha` | ❌ Failed | | Run #") ||
+	if !strings.Contains(body, "[❌ Plan failed](https://example.org/runs/42)") ||
+		!strings.Contains(body, "| `alpha` | ❌ Failed | | Run #") ||
 		!strings.Contains(body, "<summary>❌ <code>alpha</code> (Failed)</summary>") ||
 		!strings.Contains(body, "Error: invalid attribute") ||
 		!strings.Contains(body, "output truncated") {
@@ -1644,6 +1749,7 @@ func TestPlanStreamsIncrementalLogsAndWritesStepSummary(t *testing.T) {
 	ghServer := httptest.NewServer(ghMock)
 	defer ghServer.Close()
 
+	owner := prepareTestComment(ghMock, prHead)
 	summaryFile := filepath.Join(t.TempDir(), "step-summary.md")
 	env := map[string]string{
 		githubRepositoryEnv:  submitTestRepoName,
@@ -1655,6 +1761,9 @@ func TestPlanStreamsIncrementalLogsAndWritesStepSummary(t *testing.T) {
 		planTemplateIDEnv:    testPlanTemplateID,
 		dashboardURLEnv:      testDashboardURL,
 		githubStepSummaryEnv: summaryFile,
+		planCommentIDEnv:     "101",
+		planCommentNewEnv:    "true",
+		planOwnerEnv:         owner,
 	}
 
 	var out bytes.Buffer
@@ -1662,7 +1771,7 @@ func TestPlanStreamsIncrementalLogsAndWritesStepSummary(t *testing.T) {
 		Environment: func(key string) string { return env[key] },
 		Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
 		HTTPClient:  tkServer.Client(),
-		Wait:        func(context.Context) error { return nil },
+		WaitPlan:    func(context.Context) error { return nil },
 		Output:      &out,
 	})
 
@@ -1678,6 +1787,21 @@ func TestPlanStreamsIncrementalLogsAndWritesStepSummary(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatalf("plan with log streaming: %v", err)
+	}
+
+	if ghMock.postCount != 0 || len(ghMock.commentBodies) != 3 {
+		t.Fatalf("expected queued, running and final edits, got %v", ghMock.commentBodies)
+	}
+
+	queued, running, final := ghMock.commentBodies[0], ghMock.commentBodies[1], ghMock.commentBodies[2]
+	if !strings.Contains(queued, "Plan queued") ||
+		strings.Contains(queued, "Planning in progress") ||
+		!strings.Contains(running, "Planning in progress") ||
+		!strings.Contains(running, "🔄 Running") ||
+		!strings.Contains(running, owner) ||
+		strings.Contains(final, owner) ||
+		strings.Contains(final, "Planning in progress") {
+		t.Fatalf("unexpected plan comment sequence: %v", ghMock.commentBodies)
 	}
 
 	streamed := out.String()
@@ -1754,7 +1878,7 @@ func TestPlanStepSummaryEmptyAndFailure(t *testing.T) {
 				Environment: func(key string) string { return env[key] },
 				Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
 				HTTPClient:  tkServer.Client(),
-				Wait:        func(context.Context) error { return nil },
+				WaitPlan:    func(context.Context) error { return nil },
 			})
 
 			if err := service.Plan(
@@ -1823,7 +1947,7 @@ func TestPlanStepSummaryEmptyAndFailure(t *testing.T) {
 				Environment: func(key string) string { return env[key] },
 				Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
 				HTTPClient:  tkServer.Client(),
-				Wait:        func(context.Context) error { return nil },
+				WaitPlan:    func(context.Context) error { return nil },
 			})
 
 			if err := service.Plan(
@@ -1895,7 +2019,7 @@ func TestPlanStepSummaryEmptyAndFailure(t *testing.T) {
 				Environment: func(key string) string { return env[key] },
 				Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
 				HTTPClient:  tkServer.Client(),
-				Wait:        func(context.Context) error { return nil },
+				WaitPlan:    func(context.Context) error { return nil },
 			})
 
 			err := service.Plan(
@@ -2082,7 +2206,7 @@ func TestPlanSkipsRetiredWorkspaceRemovedFromHeadEnrollments(t *testing.T) {
 		Environment: func(key string) string { return env[key] },
 		Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
 		HTTPClient:  tkServer.Client(),
-		Wait:        func(context.Context) error { return nil },
+		WaitPlan:    func(context.Context) error { return nil },
 	})
 
 	err := service.Plan(
@@ -2158,7 +2282,7 @@ func TestPlanRejectsInvalidHeadEnrollmentsAndDeletedEnrolledRoot(t *testing.T) {
 				Environment: func(key string) string { return env[key] },
 				Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
 				HTTPClient:  tkServer.Client(),
-				Wait:        func(context.Context) error { return nil },
+				WaitPlan:    func(context.Context) error { return nil },
 			})
 
 			err := service.Plan(
@@ -2222,7 +2346,7 @@ func TestPlanRejectsInvalidHeadEnrollmentsAndDeletedEnrolledRoot(t *testing.T) {
 				Environment: func(key string) string { return env[key] },
 				Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
 				HTTPClient:  tkServer.Client(),
-				Wait:        func(context.Context) error { return nil },
+				WaitPlan:    func(context.Context) error { return nil },
 			})
 
 			err := service.Plan(

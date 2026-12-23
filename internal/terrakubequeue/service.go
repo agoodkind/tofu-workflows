@@ -49,6 +49,7 @@ type Dependencies struct {
 	Token       func(context.Context, string) (string, error)
 	HTTPClient  *http.Client
 	Wait        func(context.Context) error
+	WaitPlan    func(context.Context) error
 	Output      io.Writer
 }
 
