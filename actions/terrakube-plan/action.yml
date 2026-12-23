@@ -1,9 +1,13 @@
-# This composite action runs terrakube-queue plan from tofu-workflows so pull requests post Terrakube plan summaries.
+# This action runs Terrakube plans and updates a pull request comment with progress and results.
 name: Plan Terrakube workspaces
 description: Run Terrakube plan-only jobs for affected workspaces and comment results on pull requests.
 inputs:
+  checkout:
+    description: Post plan progress before checking out pull request history.
+    required: false
+    default: 'false'
   path:
-    description: Checkout path relative to GITHUB_WORKSPACE or an absolute path.
+    description: Checkout path relative to GITHUB_WORKSPACE, or an absolute path for an existing checkout.
     required: false
     default: '.'
   github-token:
@@ -13,13 +17,42 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Post plan preparation status
+      id: prepare
+      if: inputs.checkout == 'true'
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: node comment.cjs prepare
+    - uses: actions/checkout@v7
+      if: steps.prepare.outputs.id != ''
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+        path: ${{ inputs.path }}
     - uses: actions/setup-go@v7
+      if: inputs.checkout != 'true' || steps.prepare.outputs.id != ''
       with:
         go-version-file: ${{ github.action_path }}/../../go.mod
         cache: false
     - shell: bash
+      if: inputs.checkout != 'true' || steps.prepare.outputs.id != ''
       working-directory: ${{ github.action_path }}/../..
       env:
         TERRAKUBE_CHECKOUT_PATH: ${{ inputs.path }}
+        TERRAKUBE_PLAN_COMMENT_ID: ${{ steps.prepare.outputs.id }}
+        TERRAKUBE_PLAN_COMMENT_NEW: ${{ steps.prepare.outputs.created }}
+        TERRAKUBE_PLAN_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        TERRAKUBE_PLAN_OWNER: ${{ steps.prepare.outputs.owner }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: go run ./cmd/tofu-workflows queue plan
+    - name: Report interrupted plan
+      if: (failure() || cancelled()) && steps.prepare.outputs.id != ''
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        TERRAKUBE_PLAN_COMMENT_ID: ${{ steps.prepare.outputs.id }}
+        TERRAKUBE_PLAN_CANCELLED: ${{ cancelled() }}
+      run: node comment.cjs finish

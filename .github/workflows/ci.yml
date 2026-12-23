@@ -12,6 +12,14 @@ permissions:
   contents: read
 
 jobs:
+  plan-comment:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: node --test actions/terrakube-plan/comment.test.cjs
+
   go:
     uses: agoodkind/go-makefile/.github/workflows/_ci.yml@main
     permissions:

@@ -535,6 +535,12 @@ func buildJobCommentHeader(
 
 	short := shortCommitSHA(headSHA)
 	fmt.Fprintf(&header, "%s\n### %s (`%s`)\n\n", marker, heading, short)
+	if kind == runKindPlan {
+		if status := planStatus(jobs); status != "" {
+			fmt.Fprintf(&header, "%s\n\n", status)
+		}
+	}
+
 	header.WriteString("| Workspace | Status | Changes | Run |\n")
 	header.WriteString("| --- | --- | --- | --- |\n")
 

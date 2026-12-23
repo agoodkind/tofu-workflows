@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	jobPollInterval = 15 * time.Second
-	requestTimeout  = 30 * time.Second
+	planPollInterval = 2 * time.Second
+	jobPollInterval  = 15 * time.Second
+	requestTimeout   = 30 * time.Second
 )
 
 // NewCmd builds the queue noun command wired to production Terrakube queue
@@ -46,7 +47,8 @@ func NewCmd(factory *cli.Factory) *cobra.Command {
 		Environment: os.Getenv,
 		Token:       githubactions.GetIDToken,
 		HTTPClient:  client,
-		Wait:        waitForJob,
+		Wait:        func(ctx context.Context) error { return waitForJob(ctx, jobPollInterval) },
+		WaitPlan:    func(ctx context.Context) error { return waitForJob(ctx, planPollInterval) },
 		Output:      factory.IOStreams.Out,
 	})
 
@@ -58,8 +60,8 @@ func NewCmd(factory *cli.Factory) *cobra.Command {
 	return cmd
 }
 
-func waitForJob(ctx context.Context) error {
-	timer := time.NewTimer(jobPollInterval)
+func waitForJob(ctx context.Context, interval time.Duration) error {
+	timer := time.NewTimer(interval)
 	defer timer.Stop()
 
 	select {

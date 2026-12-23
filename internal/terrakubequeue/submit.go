@@ -517,7 +517,14 @@ func (service Service) commentApplyStep(
 		Token:        service.deps.Token,
 		Client:       service.deps.HTTPClient,
 	}
-	if err := service.pollTrackedJobs(ctx, baseClient, cfg.dashboardURL, jobs); err != nil {
+	polling := jobPolling{wait: service.deps.Wait}
+	if err := service.pollTrackedJobs(
+		ctx,
+		baseClient,
+		cfg.dashboardURL,
+		jobs,
+		polling,
+	); err != nil {
 		return err
 	}
 

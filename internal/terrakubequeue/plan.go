@@ -96,15 +96,13 @@ func (service Service) Plan(ctx context.Context, request PlanRequest) error {
 		return err
 	}
 
-	commentID, hasComment, err := github.findStickyComment(ctx, request.PRNumber, planCommentMarker)
+	comment, err := service.findPlanComment(ctx, github, request.PRNumber)
 	if err != nil {
-		slog.ErrorContext(ctx, "find existing plan comment", "pr", request.PRNumber, "err", err)
-
-		return fmt.Errorf("find existing plan comment on PR #%d: %w", request.PRNumber, err)
+		return err
 	}
 
-	if len(affected) == 0 && !hasComment {
-		return writeStepSummary(ctx, service.deps.Environment, renderEmptyPlanComment(headSHA))
+	if len(affected) == 0 && !comment.previous {
+		return service.finishEmptyPRPlan(ctx, comment, headSHA)
 	}
 
 	cfg, err := service.readPlanConfig(loaded.terrakube, repository)
@@ -130,7 +128,7 @@ func (service Service) Plan(ctx context.Context, request PlanRequest) error {
 	}
 
 	if len(affected) == 0 {
-		return service.finishEmptyPRPlan(ctx, github, request.PRNumber, commentID, headSHA)
+		return service.finishEmptyPRPlan(ctx, comment, headSHA)
 	}
 
 	jobs, err := service.submitOrReusePRPlans(
@@ -146,22 +144,12 @@ func (service Service) Plan(ctx context.Context, request PlanRequest) error {
 		return err
 	}
 
-	return service.publishAndFinishPRPlans(
-		ctx,
-		github,
-		cfg,
-		request.PRNumber,
-		commentID,
-		headSHA,
-		jobs,
-	)
+	return service.publishAndFinishPRPlans(ctx, comment, cfg, headSHA, jobs)
 }
 
 func (service Service) finishEmptyPRPlan(
 	ctx context.Context,
-	github githubClient,
-	prNumber int,
-	commentID int64,
+	comment *planComment,
 	headSHA string,
 ) error {
 	emptyBody := renderEmptyPlanComment(headSHA)
@@ -169,13 +157,11 @@ func (service Service) finishEmptyPRPlan(
 		return err
 	}
 
-	if _, err := github.upsertStickyComment(ctx, prNumber, commentID, emptyBody); err != nil {
-		slog.ErrorContext(ctx, "update empty plan comment", "pr", prNumber, "err", err)
-
-		return fmt.Errorf("update empty plan comment on PR #%d: %w", prNumber, err)
+	if comment.id == 0 {
+		return nil
 	}
 
-	return nil
+	return comment.publish(ctx, emptyBody)
 }
 
 func validatePlanRequest(request PlanRequest) (string, string, string, error) {
@@ -547,33 +533,25 @@ func selectReusablePlanJob(jobs []reconcile.Job, headSHA string) (reconcile.Job,
 
 func (service Service) publishAndFinishPRPlans(
 	ctx context.Context,
-	github githubClient,
+	comment *planComment,
 	cfg planConfig,
-	prNumber int,
-	commentID int64,
 	headSHA string,
 	jobs []trackedJob,
 ) error {
-	pendingBody := renderJobComment(
-		planCommentMarker,
-		planCommentHeading,
-		runKindPlan,
-		headSHA,
-		cfg.dashboardURL,
-		cfg.organization,
-		jobs,
-		false,
-	)
-
-	commentID, err := github.upsertStickyComment(ctx, prNumber, commentID, pendingBody)
-	if err != nil {
-		slog.ErrorContext(ctx, "post queued plan comment", "pr", prNumber, "err", err)
-
-		return fmt.Errorf("post queued plan comment on PR #%d: %w", prNumber, err)
+	polling := jobPolling{
+		wait: service.deps.WaitPlan,
+		progress: func() error {
+			return comment.progress(ctx, cfg, headSHA, jobs)
+		},
 	}
-
 	baseClient := service.planAPIClient(cfg, "")
-	if err := service.pollTrackedJobs(ctx, baseClient, cfg.dashboardURL, jobs); err != nil {
+	if err := service.pollTrackedJobs(
+		ctx,
+		baseClient,
+		cfg.dashboardURL,
+		jobs,
+		polling,
+	); err != nil {
 		return err
 	}
 
@@ -605,9 +583,17 @@ func (service Service) publishAndFinishPRPlans(
 		jobs[index].output = trimPlanOutput(cleaned)
 	}
 
+	result := failedJobsError(ctx, jobs)
+	heading := planCommentHeading
+	if result != nil {
+		if link := service.deps.Environment("TERRAKUBE_PLAN_RUN_URL"); link != "" {
+			heading += " [❌ Plan failed](" + link + ")"
+		}
+	}
+
 	finalBody := renderJobComment(
 		planCommentMarker,
-		planCommentHeading,
+		heading,
 		runKindPlan,
 		headSHA,
 		cfg.dashboardURL,
@@ -619,13 +605,16 @@ func (service Service) publishAndFinishPRPlans(
 		return err
 	}
 
-	if _, err := github.upsertStickyComment(ctx, prNumber, commentID, finalBody); err != nil {
-		slog.ErrorContext(ctx, "update final plan comment", "pr", prNumber, "err", err)
-
-		return fmt.Errorf("update final plan comment on PR #%d: %w", prNumber, err)
+	if err := comment.publish(ctx, finalBody); err != nil {
+		return err
 	}
 
-	return failedJobsError(ctx, jobs)
+	return result
+}
+
+type jobPolling struct {
+	wait     func(context.Context) error
+	progress func() error
 }
 
 func (service Service) pollTrackedJobs(
@@ -633,6 +622,7 @@ func (service Service) pollTrackedJobs(
 	baseClient apiClient,
 	dashboardURL string,
 	jobs []trackedJob,
+	polling jobPolling,
 ) error {
 	streamer := newJobStreamer(service.deps.Output)
 	streamer.announceJobs(baseClient.Organization, dashboardURL, jobs)
@@ -648,11 +638,17 @@ func (service Service) pollTrackedJobs(
 			return nil
 		}
 
-		if service.deps.Wait == nil {
+		if polling.progress != nil {
+			if err := polling.progress(); err != nil {
+				return err
+			}
+		}
+
+		if polling.wait == nil {
 			return errMissingWait
 		}
 
-		if err := service.deps.Wait(ctx); err != nil {
+		if err := polling.wait(ctx); err != nil {
 			slog.WarnContext(ctx, "wait for Terrakube jobs interrupted", "err", err)
 
 			return fmt.Errorf("wait for Terrakube jobs: %w", err)
