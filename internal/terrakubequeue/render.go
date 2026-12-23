@@ -96,6 +96,7 @@ type trackedJob struct {
 	status        reconcile.Status
 	counts        resourceCounts
 	output        string
+	stateFailure  string
 }
 
 func isActiveStatus(status reconcile.Status) bool {
@@ -539,6 +540,10 @@ func buildJobCommentHeader(
 
 	for _, job := range jobs {
 		emoji, label := statusDisplay(job.status, kind, job.counts)
+		if job.stateFailure != "" {
+			label = job.stateFailure
+		}
+
 		statusCell := formatStatusCell(emoji, label)
 		runLink := formatRunLink(dashboardURL, orgID, job.workspaceID, job.jobID)
 		writeTableRow(&header, job, statusCell, runLink)

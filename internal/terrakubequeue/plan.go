@@ -749,10 +749,7 @@ func failedJobsError(ctx context.Context, jobs []trackedJob) error {
 
 	for _, job := range jobs {
 		if isFailureStatus(job.status) {
-			failed = append(
-				failed,
-				fmt.Sprintf("%s (job %s: %s)", job.workspaceName, job.jobID, job.status),
-			)
+			failed = append(failed, job.failureSummary())
 		}
 	}
 
