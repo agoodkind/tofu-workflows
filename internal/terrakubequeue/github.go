@@ -183,6 +183,46 @@ func (client githubClient) findStickyComment(
 	return 0, false, nil
 }
 
+func (client githubClient) hasLabel(
+	ctx context.Context,
+	prNumber int,
+	target string,
+) (bool, error) {
+	page := 1
+
+	for range githubMaxCommentPages {
+		labels, resp, err := client.api.Issues.ListLabelsByIssue(
+			ctx,
+			client.owner,
+			client.repo,
+			prNumber,
+			&github.ListOptions{
+				PerPage: githubCommentsPerPage,
+				Page:    page,
+			},
+		)
+		if err != nil {
+			slog.ErrorContext(ctx, "list GitHub issue labels", "pr", prNumber, "err", err)
+
+			return false, fmt.Errorf("list GitHub issue labels on PR #%d: %w", prNumber, err)
+		}
+
+		for _, label := range labels {
+			if strings.EqualFold(label.GetName(), target) {
+				return true, nil
+			}
+		}
+
+		if resp == nil || resp.NextPage == 0 {
+			return false, nil
+		}
+
+		page = resp.NextPage
+	}
+
+	return false, nil
+}
+
 func (client githubClient) upsertStickyComment(
 	ctx context.Context,
 	prNumber int,

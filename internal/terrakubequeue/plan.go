@@ -14,14 +14,18 @@ import (
 )
 
 const (
-	prCommentFormat = "pr-%d"
+	prCommentFormat   = "pr-%d"
+	allowDestroyLabel = "allow-destroy"
 )
 
 var (
-	errMissingBranch      = errors.New("pull request head branch is required")
-	errInvalidPRNumber    = errors.New("pull request number must be a positive integer")
-	errMissingWait        = errors.New("polling wait function is required")
-	errTerrakubeRunFailed = errors.New("one or more Terrakube runs did not succeed")
+	errMissingBranch          = errors.New("pull request head branch is required")
+	errInvalidPRNumber        = errors.New("pull request number must be a positive integer")
+	errMissingWait            = errors.New("polling wait function is required")
+	errTerrakubeRunFailed     = errors.New("one or more Terrakube runs did not succeed")
+	errDestructivePlanBlocked = errors.New(
+		"plan destroys resources without the allow-destroy label",
+	)
 )
 
 // PlanRequest specifies the checkout and pull request metadata needed to run
@@ -589,6 +593,14 @@ func (service Service) publishAndFinishPRPlans(
 		if link := service.deps.Environment("TERRAKUBE_PLAN_RUN_URL"); link != "" {
 			heading += " [❌ Plan failed](" + link + ")"
 		}
+	} else {
+		destroyErr, blocked := destructiveJobsError(ctx, comment, jobs)
+		if blocked {
+			result = destroyErr
+			heading += " (Destroy requires `" + allowDestroyLabel + "` label)"
+		} else if destroyErr != nil {
+			return destroyErr
+		}
 	}
 
 	finalBody := renderJobComment(
@@ -764,4 +776,46 @@ func failedJobsError(ctx context.Context, jobs []trackedJob) error {
 	)
 
 	return fmt.Errorf("%w: %s", errTerrakubeRunFailed, summary)
+}
+
+func destructiveJobsError(
+	ctx context.Context,
+	comment *planComment,
+	jobs []trackedJob,
+) (error, bool) {
+	var destructive []string
+
+	for _, job := range jobs {
+		if job.counts.hasCounts && job.counts.destroy > 0 {
+			destructive = append(
+				destructive,
+				fmt.Sprintf("%s (-%d)", job.workspaceName, job.counts.destroy),
+			)
+		}
+	}
+
+	if len(destructive) == 0 {
+		return nil, false
+	}
+
+	allowed, err := comment.github.hasLabel(ctx, comment.prNumber, allowDestroyLabel)
+	if err != nil {
+		return err, false
+	}
+
+	if allowed {
+		return nil, false
+	}
+
+	summary := strings.Join(destructive, ", ")
+	slog.WarnContext(
+		ctx,
+		"Terrakube plan destroys resources without allow-destroy label",
+		"workspaces",
+		summary,
+		"err",
+		errDestructivePlanBlocked,
+	)
+
+	return fmt.Errorf("%w: %s", errDestructivePlanBlocked, summary), true
 }
