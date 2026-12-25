@@ -330,6 +330,7 @@ type mockGitHubHTTP struct {
 	postCount       int
 	patchCount      int
 	listCommentsReq int
+	labels          []string
 }
 
 func newMockGitHubHTTP() *mockGitHubHTTP {
@@ -368,6 +369,18 @@ func (mock *mockGitHubHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		_ = json.NewEncoder(w).Encode(pulls)
+
+		return
+	}
+
+	if r.Method == http.MethodGet && strings.HasPrefix(subPath, "/issues/") &&
+		strings.HasSuffix(subPath, "/labels") {
+		labels := make([]map[string]string, 0, len(mock.labels))
+		for _, name := range mock.labels {
+			labels = append(labels, map[string]string{"name": name})
+		}
+
+		_ = json.NewEncoder(w).Encode(labels)
 
 		return
 	}
@@ -2370,6 +2383,103 @@ func TestPlanRejectsInvalidHeadEnrollmentsAndDeletedEnrolledRoot(t *testing.T) {
 					ghMock.postCount,
 					ghMock.patchCount,
 				)
+			}
+		},
+	)
+}
+
+func TestPlanDestructiveGateRequiresAllowDestroyLabel(t *testing.T) {
+	runCase := func(t *testing.T, labels []string) (error, []string) {
+		t.Helper()
+		fixture := createSubmitFixture(t)
+		prHead := commitOnBranch(
+			t,
+			fixture,
+			testPRFeatureBranch,
+			true,
+			map[string]string{submitTestAlphaRootHCL: `locals { tag = "destroy-gate" }`},
+			"PR triggers destroy",
+		)
+
+		tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
+		tkMock.addJob(&mockTerrakubeJob{
+			id:          "406",
+			workspaceID: submitTestAlphaWSID,
+			comments:    "pr-42",
+			templateID:  testPlanTemplateID,
+			commitID:    prHead,
+			statuses:    []reconcile.Status{reconcile.StatusCompleted},
+			steps:       []jobStep{{ID: testPlanStepUUID, Name: "Plan", Status: "completed"}},
+			stepOutputs: map[string]string{
+				testPlanStepUUID: "Plan: 1 to add, 0 to change, 2 to destroy.\n",
+			},
+		})
+
+		tkServer := httptest.NewTLSServer(tkMock)
+		defer tkServer.Close()
+
+		ghMock := newMockGitHubHTTP()
+		ghMock.labels = labels
+		ghServer := httptest.NewServer(ghMock)
+		defer ghServer.Close()
+
+		env := map[string]string{
+			githubRepositoryEnv: submitTestRepoName,
+			githubAuthEnv:       testGitHubToken,
+			githubAPIURLEnv:     ghServer.URL,
+			apiURLEnv:           tkServer.URL + "/api/v1",
+			organizationIDEnv:   submitTestOrgID,
+			templateIDEnv:       submitTestTemplateID,
+			planTemplateIDEnv:   testPlanTemplateID,
+		}
+
+		service := NewService(Dependencies{
+			Environment: func(key string) string { return env[key] },
+			Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
+			HTTPClient:  tkServer.Client(),
+			WaitPlan: func(context.Context) error {
+				return errors.New("should not wait for already terminal job")
+			},
+		})
+
+		err := service.Plan(
+			t.Context(),
+			PlanRequest{
+				Checkout: fixture.local,
+				Base:     fixture.alphaEdit,
+				Head:     prHead,
+				Branch:   testPRFeatureBranch,
+				PRNumber: testPRNumber,
+			},
+		)
+
+		return err, ghMock.commentBodies
+	}
+
+	t.Run(
+		"blocks when label is absent",
+		func(t *testing.T) {
+			err, comments := runCase(t, nil)
+			if !errors.Is(err, errDestructivePlanBlocked) {
+				t.Fatalf("expected errDestructivePlanBlocked, got %v", err)
+			}
+
+			if len(comments) != 1 || !strings.Contains(comments[0], allowDestroyLabel) {
+				t.Fatalf("expected comment with allow-destroy warning, got %v", comments)
+			}
+		},
+	)
+
+	t.Run(
+		"allows when allow-destroy label is present",
+		func(t *testing.T) {
+			err, comments := runCase(t, []string{allowDestroyLabel})
+			if err != nil {
+				t.Fatalf("expected nil error with allow-destroy label, got %v", err)
+			}
+
+			if len(comments) != 1 || strings.Contains(comments[0], allowDestroyLabel) {
+				t.Fatalf("expected clean plan comment, got %v", comments)
 			}
 		},
 	)
