@@ -25,6 +25,12 @@ const (
 	maxCommentBytes         = 58000
 	minOutputBudgetBytes    = 64
 	defaultFenceLength      = 3
+	codeFenceLangText       = "text"
+	codeFenceLangDiff       = "diff"
+	diffLineMatchLen        = 4
+	diffLineIndentIdx       = 1
+	diffLineSymbolIdx       = 2
+	diffLineRestIdx         = 3
 	resourceCountMatchLen   = 5
 	resourceCountImportIdx  = 1
 	resourceCountAddIdx     = 2
@@ -74,6 +80,7 @@ var (
 	applySummaryPattern = regexp.MustCompile(
 		`Apply complete! Resources: (?:([0-9]+) imported, )?([0-9]+) added, ([0-9]+) changed, ([0-9]+) destroyed\.`,
 	)
+	planDiffLinePattern = regexp.MustCompile(`^([ \t]+)([+-]|-\/\+|\+\/-)([ \t].*|$)`)
 )
 
 type resourceCounts struct {
@@ -498,9 +505,15 @@ func renderJobComment(
 			output = emptyOutputMessage
 		}
 
+		lang := codeFenceLangText
+		if kind == runKindPlan && !isFailureStatus(job.status) && job.counts.hasChanges() {
+			output = formatPlanDiff(output)
+			lang = codeFenceLangDiff
+		}
+
 		fence := safeCodeFence(output)
 		summaryLine := formatDetailsSummary(job, kind)
-		prefix := fmt.Sprintf("\n<details>\n%s\n\n%stext\n", summaryLine, fence)
+		prefix := fmt.Sprintf("\n<details>\n%s\n\n%s%s\n", summaryLine, fence, lang)
 		suffix := fmt.Sprintf("\n%s\n\n</details>\n", fence)
 		budget := perJobBudget - len(prefix) - len(suffix)
 		if job.status == reconcile.StatusFailed {
@@ -724,4 +737,23 @@ func truncateFailedOutput(content string, maxBytes int) string {
 	}
 
 	return head + middleTruncationNotice + tail
+}
+
+func formatPlanDiff(output string) string {
+	lines := strings.Split(output, "\n")
+
+	for index, line := range lines {
+		matches := planDiffLinePattern.FindStringSubmatch(line)
+		if len(matches) != diffLineMatchLen {
+			continue
+		}
+
+		indent := matches[diffLineIndentIdx]
+		symbol := matches[diffLineSymbolIdx]
+		rest := matches[diffLineRestIdx]
+
+		lines[index] = symbol[:1] + indent + symbol[1:] + rest
+	}
+
+	return strings.Join(lines, "\n")
 }

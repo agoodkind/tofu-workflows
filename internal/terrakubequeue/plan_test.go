@@ -972,8 +972,9 @@ func TestPlanCancelsSupersededReusesMatchingUsesMergeBaseAndRendersCleanDiff(t *
 		"<summary>📝 <code>alpha</code> (<code>+1  ~0  -0</code>)</summary>",
 		testDashboardURL + "/organizations/" + submitTestOrgID + "/workspaces/" + submitTestAlphaWSID + "/runs/" + sub.id,
 		"<details>",
+		"```diff",
 		"OpenTofu will perform the following actions:",
-		`+ resource "null_resource" "alpha" {}`,
+		`+   resource "null_resource" "alpha" {}`,
 	} {
 		if !strings.Contains(finalBody, want) {
 			t.Fatalf("final comment missing %q:\n%s", want, finalBody)
@@ -1562,10 +1563,69 @@ func TestRenderJobCommentFormattingAndCounts(t *testing.T) {
 				"| `shared-dns` | ✅ No changes | `+0  ~0  -0` | [Run #42]",
 				"<summary>📝 <code>app-prod</code> (<code>import:72  +1  ~2  -3</code>)</summary>",
 				"<summary>✅ <code>shared-dns</code> (No changes)</summary>",
+				"```diff\n",
+				"```text\nNo changes.",
 			} {
 				if !strings.Contains(rendered, want) {
 					t.Fatalf("rendered plan with imports missing %q:\n%s", want, rendered)
 				}
+			}
+		},
+	)
+
+	t.Run(
+		"formatPlanDiff moves plus and minus signs to column zero for diff highlighting",
+		func(t *testing.T) {
+			raw := strings.Join(
+				[]string{
+					"OpenTofu will perform the following actions:",
+					"",
+					"  # proxmox_acl.old will be destroyed",
+					`  - resource "proxmox_acl" "old" {`,
+					`      - path = "/" -> null`,
+					"    }",
+					"",
+					"  # proxmox_acl.new will be created",
+					`  + resource "proxmox_acl" "new" {`,
+					`      + path = "/nodes/vp6670"`,
+					"    }",
+					"",
+					`  -/+ resource "proxmox_acl" "replaced" {`,
+					`      ~ role = "a" -> "b"`,
+					"    }",
+					"",
+					"Plan: 1 to add, 1 to change, 1 to destroy.",
+				},
+				"\n",
+			)
+
+			got := formatPlanDiff(raw)
+
+			want := strings.Join(
+				[]string{
+					"OpenTofu will perform the following actions:",
+					"",
+					"  # proxmox_acl.old will be destroyed",
+					`-   resource "proxmox_acl" "old" {`,
+					`-       path = "/" -> null`,
+					"    }",
+					"",
+					"  # proxmox_acl.new will be created",
+					`+   resource "proxmox_acl" "new" {`,
+					`+       path = "/nodes/vp6670"`,
+					"    }",
+					"",
+					`-  /+ resource "proxmox_acl" "replaced" {`,
+					`      ~ role = "a" -> "b"`,
+					"    }",
+					"",
+					"Plan: 1 to add, 1 to change, 1 to destroy.",
+				},
+				"\n",
+			)
+
+			if got != want {
+				t.Fatalf("formatPlanDiff mismatch:\ngot:\n%s\nwant:\n%s", got, want)
 			}
 		},
 	)
