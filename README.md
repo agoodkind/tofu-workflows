@@ -2,7 +2,7 @@
 
 `tofu-workflows` provides OpenTofu workspace validation, Terrakube deployment queue automation, and release manifest updates through a single command-line tool and GitHub Actions composite actions.
 
-The [setup action](actions/setup-tofu-workflows/action.yml) selects the latest stable CLI release for Linux or macOS on x64 or Arm64. It downloads the archive on a cache miss and verifies its SHA-256 digest on every run. Pinning a consumer action revision does not pin the installer or CLI.
+The [setup action](actions/setup-tofu-workflows/action.yml) installs the latest stable CLI release for Linux or macOS on x64 or Arm64 with the [go-makefile installer](https://github.com/agoodkind/go-makefile/blob/main/docs/installer/overview.md). The installer verifies the archive checksum and Sigstore bundle, and the action caches the installed binary by release tag, operating system, and architecture. Pinning a consumer action revision does not pin the installer or CLI.
 
 ## Validate workspaces with the composite action
 
