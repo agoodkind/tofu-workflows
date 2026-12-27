@@ -3,6 +3,7 @@ package terrakubequeue
 import (
 	"context"
 	"fmt"
+	"html"
 	"regexp"
 	"slices"
 	"strconv"
@@ -477,6 +478,100 @@ func renderEmptyPlanComment(headSHA string) string {
 	)
 }
 
+func planWarning(jobs []trackedJob) string {
+	total := 0
+
+	for _, job := range jobs {
+		total += job.counts.destroy
+	}
+
+	unit := "resources"
+	if total == 1 {
+		unit = "resource"
+	}
+
+	return fmt.Sprintf(
+		"> ⛔ **This plan would destroy %d %s!**  \n> The pull request requires the `%s` label.\n\n",
+		total,
+		unit,
+		allowDestroyLabel,
+	)
+}
+
+func planChanges(job trackedJob) string {
+	counts := job.counts
+	if job.status != reconcile.StatusCompleted || !counts.hasChanges() {
+		emoji, label := statusDisplay(job.status, runKindPlan, counts)
+
+		return html.EscapeString(formatStatusCell(emoji, label))
+	}
+
+	var changes []string
+
+	if counts.imported > 0 {
+		changes = append(changes, fmt.Sprintf("📥 import:%d", counts.imported))
+	}
+
+	if counts.add > 0 {
+		changes = append(changes, fmt.Sprintf("🟢 +%d", counts.add))
+	}
+
+	if counts.change > 0 {
+		changes = append(changes, fmt.Sprintf("🟡 ~%d", counts.change))
+	}
+
+	if counts.destroy > 0 {
+		changes = append(changes, fmt.Sprintf("🔴 <strong>-%d</strong>", counts.destroy))
+	}
+
+	return strings.Join(changes, "&emsp;")
+}
+
+func renderPlanResults(
+	heading string,
+	headSHA string,
+	cfg planConfig,
+	jobs []trackedJob,
+	blocked bool,
+) string {
+	var body strings.Builder
+	fmt.Fprintf(&body, "%s\n### %s (`%s`)\n\n", planCommentMarker, heading, shortCommitSHA(headSHA))
+
+	if blocked {
+		body.WriteString(planWarning(jobs))
+	}
+
+	const endTable = "</table>\n"
+
+	body.WriteString("<table>\n<tr><th>Workspace</th><th>Changes</th><th>Run</th></tr>\n")
+
+	budget := (maxCommentBytes - body.Len() - len(endTable)) / max(1, len(jobs))
+
+	for _, job := range jobs {
+		label := "#" + html.EscapeString(job.jobID)
+		link := "<code>" + label + "</code>"
+		url := formatRunURL(cfg.dashboardURL, cfg.organization, job.workspaceID, job.jobID)
+		if url != "" {
+			link = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(url), label)
+		}
+
+		prefix := "<tr><td><details><summary><code>" + html.EscapeString(job.workspaceName) +
+			"</code></summary>\n\n"
+		suffix := fmt.Sprintf(
+			"</details></td><td valign=\"top\">%s</td><td valign=\"top\">%s</td></tr>\n",
+			planChanges(job),
+			link,
+		)
+		body.WriteString(prefix)
+		writeJobOutput(&body, job, runKindPlan, budget-len(prefix)-len(suffix))
+		body.WriteString(suffix)
+	}
+
+	body.WriteString(endTable)
+
+	return truncateOutput(body.String(), maxCommentBytes)
+}
+
 func renderJobComment(
 	marker string,
 	heading string,
@@ -500,30 +595,10 @@ func renderJobComment(
 	body.WriteString(header)
 
 	for _, job := range jobs {
-		output := strings.TrimSpace(job.output)
-		if output == "" {
-			output = emptyOutputMessage
-		}
-
-		lang := codeFenceLangText
-		if kind == runKindPlan && !isFailureStatus(job.status) && job.counts.hasChanges() {
-			output = formatPlanDiff(output)
-			lang = codeFenceLangDiff
-		}
-
-		fence := safeCodeFence(output)
-		summaryLine := formatDetailsSummary(job, kind)
-		prefix := fmt.Sprintf("\n<details>\n%s\n\n%s%s\n", summaryLine, fence, lang)
-		suffix := fmt.Sprintf("\n%s\n\n</details>\n", fence)
-		budget := perJobBudget - len(prefix) - len(suffix)
-		if job.status == reconcile.StatusFailed {
-			output = truncateFailedOutput(output, budget)
-		} else {
-			output = truncateOutput(output, budget)
-		}
-
+		prefix := "\n<details>\n" + formatDetailsSummary(job, kind) + "\n\n"
+		const suffix = "</details>\n"
 		body.WriteString(prefix)
-		body.WriteString(output)
+		writeJobOutput(&body, job, kind, perJobBudget-len(prefix)-len(suffix))
 		body.WriteString(suffix)
 	}
 
@@ -533,6 +608,33 @@ func renderJobComment(
 	}
 
 	return result
+}
+
+func writeJobOutput(body *strings.Builder, job trackedJob, kind runKind, budget int) {
+	output := strings.TrimSpace(job.output)
+	if output == "" {
+		output = emptyOutputMessage
+	}
+
+	lang := codeFenceLangText
+	if kind == runKindPlan && !isFailureStatus(job.status) && job.counts.hasChanges() {
+		output = formatPlanDiff(output)
+		lang = codeFenceLangDiff
+	}
+
+	fence := safeCodeFence(output)
+	prefix := fence + lang + "\n"
+	suffix := "\n" + fence + "\n\n"
+	budget -= len(prefix) + len(suffix)
+	if job.status == reconcile.StatusFailed {
+		output = truncateFailedOutput(output, budget)
+	} else {
+		output = truncateOutput(output, budget)
+	}
+
+	body.WriteString(prefix)
+	body.WriteString(output)
+	body.WriteString(suffix)
 }
 
 func buildJobCommentHeader(

@@ -597,21 +597,17 @@ func (service Service) publishAndFinishPRPlans(
 		destroyErr, blocked := destructiveJobsError(ctx, comment, jobs)
 		if blocked {
 			result = destroyErr
-			heading += " (Destroy requires `" + allowDestroyLabel + "` label)"
 		} else if destroyErr != nil {
 			return destroyErr
 		}
 	}
 
-	finalBody := renderJobComment(
-		planCommentMarker,
+	finalBody := renderPlanResults(
 		heading,
-		runKindPlan,
 		headSHA,
-		cfg.dashboardURL,
-		cfg.organization,
+		cfg,
 		jobs,
-		true,
+		errors.Is(result, errDestructivePlanBlocked),
 	)
 	if err := writeStepSummary(ctx, service.deps.Environment, finalBody); err != nil {
 		return err
