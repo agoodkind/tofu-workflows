@@ -76,7 +76,7 @@ Queue action inputs:
 
 ## Plan pull requests with the composite action
 
-The [Terrakube plan action](actions/terrakube-plan/action.yml) runs `tofu-workflows queue plan` and updates one comment per pull request. Caller jobs require `id-token: write` permission for the `terrakube-plan` OIDC audience and `pull-requests: write` permission to update the sticky plan comment.
+The [Terrakube plan action](actions/terrakube-plan/action.yml) runs `tofu-workflows queue plan` and updates one comment per pull request. Caller jobs require `id-token: write` permission for the `terrakube-plan` OIDC audience and `pull-requests: write` permission to update the sticky plan comment. Each run claims the comment when it starts, so the caller workflow must cancel the older run for a pull request through a concurrency group.
 
 ```yaml
 permissions:
@@ -84,21 +84,22 @@ permissions:
   id-token: write
   pull-requests: write
 
+concurrency:
+  group: terrakube-plan-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   plan:
     runs-on: ubuntu-24.04
     steps:
       - uses: agoodkind/tofu-workflows/actions/terrakube-plan@REVIEWED_COMMIT_SHA
-        with:
-          checkout: 'true'
 ```
 
-With `checkout: 'true'`, the action posts **Preparing plan** before checkout and CLI setup. It shows **Planning in progress** only while Terrakube reports a running job. If the commit affects zero enrolled workspaces, the action reports that result in the same comment.
+The action reports that GitHub Actions is preparing the plan, then checks out the full pull request history and sets up the CLI. It shows **Planning in progress** only while Terrakube reports a running job. If the commit affects zero enrolled workspaces, the action reports that result in the same comment.
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `checkout` | `'false'` | Set to `'true'` to post early progress and check out the full history under the workspace. Otherwise, the caller must check out the repository first. |
-| `path` | `.` | Checkout path relative to `GITHUB_WORKSPACE` or an absolute path |
+| `path` | `.` | Checkout path relative to `GITHUB_WORKSPACE` |
 | `github-token` | `${{ github.token }}` | GitHub token used to read and update pull request comments |
 
 ## Publish from an application repository
