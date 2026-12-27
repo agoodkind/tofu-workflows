@@ -1,0 +1,32 @@
+# Install a verified CLI release for tofu-workflows actions.
+name: Set up tofu-workflows
+description: Restore or download the latest tofu-workflows archive and verify it before use.
+outputs:
+  binary:
+    description: Absolute path to the verified tofu-workflows executable.
+    value: ${{ steps.install.outputs.binary }}
+runs:
+  using: composite
+  steps:
+    - name: Resolve the latest tofu-workflows release
+      id: release
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: node setup.cjs resolve
+    - uses: actions/cache@v6
+      id: archive
+      with:
+        key: tofu-workflows-${{ runner.os }}-${{ runner.arch }}-${{ steps.release.outputs.sha256 }}
+        path: ${{ steps.release.outputs.path }}
+    - name: Verify and install tofu-workflows
+      id: install
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        ARCHIVE_URL: ${{ steps.release.outputs.url }}
+        ARCHIVE_PATH: ${{ steps.release.outputs.path }}
+        ARCHIVE_SHA256: ${{ steps.release.outputs.sha256 }}
+        CACHE_HIT: ${{ steps.archive.outputs.cache-hit }}
+      run: node setup.cjs install

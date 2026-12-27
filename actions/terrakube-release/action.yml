@@ -29,13 +29,12 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@v7
-      with:
-        go-version-file: ${{ github.action_path }}/../../go.mod
-        cache: false
+    - uses: agoodkind/tofu-workflows/actions/setup-tofu-workflows@main
+      id: setup
     - shell: bash
       working-directory: ${{ github.action_path }}/../..
       env:
+        TOFU_WORKFLOWS: ${{ steps.setup.outputs.binary }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
         TERRAKUBE_RELEASE_SOURCE_REPOSITORY: ${{ inputs.source-repository }}
         TERRAKUBE_RELEASE_COMMIT: ${{ inputs.commit }}
@@ -43,4 +42,4 @@ runs:
         TERRAKUBE_RELEASE_REPOSITORY: ${{ inputs.repository }}
         TERRAKUBE_RELEASE_BRANCH: ${{ inputs.branch }}
         TERRAKUBE_RELEASE_DIRECTORY: ${{ inputs.directory }}
-      run: go run ./cmd/tofu-workflows release update
+      run: '"$TOFU_WORKFLOWS" release update'

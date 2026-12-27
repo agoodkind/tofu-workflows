@@ -17,14 +17,13 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@v7
-      with:
-        go-version-file: ${{ github.action_path }}/../../go.mod
-        cache: false
+    - uses: agoodkind/tofu-workflows/actions/setup-tofu-workflows@main
+      id: setup
     - shell: bash
       working-directory: ${{ github.action_path }}/../..
       env:
+        TOFU_WORKFLOWS: ${{ steps.setup.outputs.binary }}
         TERRAKUBE_CHECKOUT_PATH: ${{ inputs.path }}
         TERRAKUBE_COMMENT_PR: ${{ inputs.comment-pr }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
-      run: go run ./cmd/tofu-workflows queue submit
+      run: '"$TOFU_WORKFLOWS" queue submit'
