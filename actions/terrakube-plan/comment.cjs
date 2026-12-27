@@ -1,6 +1,13 @@
-// GitHub runners publish plan status before Go setup and after interrupted plans.
+// GitHub Actions updates one status comment for the current pull request commit.
 const { appendFileSync, readFileSync } = require('node:fs');
+const { join } = require('node:path');
 
+const template = readFileSync(join(__dirname, 'comment.md'), 'utf8');
+const status = {
+  prepare: '⏳ GitHub Actions is preparing the plan.',
+  failed: '❌ The plan workflow failed.',
+  cancelled: '🚫 GitHub Actions canceled this run.',
+};
 const marker = '<!-- terrakube-plan -->';
 
 async function findComment(api, path) {
@@ -11,46 +18,38 @@ async function findComment(api, path) {
   }
 }
 
-function newerRun(body, run, attempt) {
-  const match = body?.split('\n', 2)[1]?.match(/^<!-- terrakube-plan-run:(\d+):(\d+):/);
-  if (!match) return false;
-  if (match[1] !== run) return BigInt(match[1]) > BigInt(run);
-  return Number(match[2]) > Number(attempt);
+function renderComment(mode, sha, metadata, run) {
+  return template
+    .replace('{{metadata}}', metadata)
+    .replace('{{commit}}', sha.slice(0, 7))
+    .replace('{{status}}', status[mode])
+    .replace('{{run}}', run);
 }
 
 async function updateComment(mode, pull, env, api) {
+  if (!Object.hasOwn(status, mode)) throw new Error('Expected prepare, failed, or cancelled');
   const sha = pull.head.sha;
-  const run = env.GITHUB_RUN_ID;
+  const runID = env.GITHUB_RUN_ID;
   const attempt = env.GITHUB_RUN_ATTEMPT;
-  const owner = `<!-- terrakube-plan-run:${run}:${attempt}:${sha} -->`;
-  const link = `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${run}/attempts/${attempt}`;
-  const heading = `### 📋 Terrakube Plan (\`${sha.slice(0, 7)}\`)`;
-  const preparing = mode === 'prepare';
+  const run = `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${runID}/attempts/${attempt}`;
+  const owner = `<!-- terrakube-plan-run:${runID}:${attempt}:${sha} -->`;
+  const active = `${marker}\n${owner}`;
   const path = `issues/${pull.number}/comments`;
-  const [current, comment] = await Promise.all([
-    api(`pulls/${pull.number}`),
-    preparing ? findComment(api, path) : api(`issues/comments/${env.TERRAKUBE_PLAN_COMMENT_ID}`),
-  ]);
+  const comment = await findComment(api, path);
 
-  if (current.head.sha !== sha || newerRun(comment?.body, run, attempt)) {
-    console.log('A newer commit or workflow run superseded this plan.');
+  if (mode !== 'prepare') {
+    // A plan result or a newer run already replaced the status that this run posted.
+    if (!comment?.body.startsWith(`${active}\n`)) return;
+    const body = renderComment(mode, sha, marker, run);
+    await api(`issues/comments/${comment.id}`, 'PATCH', { body });
     return;
   }
 
-  let body;
-  if (preparing) {
-    body = `${marker}\n${owner}\n${heading}\n\n⏳ Preparing plan`;
-  } else {
-    if (!comment.body.startsWith(`${marker}\n${owner}\n`)) return;
-    const status = env.TERRAKUBE_PLAN_CANCELLED === 'true' ? '🚫 Plan cancelled' : '❌ Plan failed';
-    body = `${marker}\n${heading}\n\n${status}`;
-  }
-  body += `\n\n[View workflow run](${link})\n`;
-
+  const body = renderComment(mode, sha, active, run);
   const saved = comment
     ? await api(`issues/comments/${comment.id}`, 'PATCH', { body })
     : await api(path, 'POST', { body });
-  if (preparing) return { id: saved.id, created: !comment, owner };
+  return { id: saved.id, created: !comment, owner, run };
 }
 
 async function main(mode, env) {
@@ -68,10 +67,9 @@ async function main(mode, env) {
     if (!response.ok) throw new Error(`GitHub ${method} ${path} failed: ${response.status} ${response.statusText}`);
     return response.json();
   });
-  if (result) {
-    appendFileSync(env.GITHUB_OUTPUT, `id=${result.id}\ncreated=${result.created}\nowner=${result.owner}\n`);
+  for (const [name, value] of Object.entries(result ?? {})) {
+    appendFileSync(env.GITHUB_OUTPUT, `${name}=${value}\n`);
   }
 }
 
-if (require.main === module) main(process.argv[2], process.env);
-module.exports = { updateComment };
+main(process.argv[2], process.env);
