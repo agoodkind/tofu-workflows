@@ -29,17 +29,16 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@v7
-      with:
-        go-version-file: ${{ github.action_path }}/../../go.mod
-        cache: false
+    - uses: agoodkind/tofu-workflows/actions/setup-tofu-workflows@main
+      id: setup
     - shell: bash
       working-directory: ${{ github.action_path }}/../..
       env:
+        TOFU_WORKFLOWS: ${{ steps.setup.outputs.binary }}
         TOFU_VALIDATE_DIRECTORY: ${{ inputs.directory }}
         TOFU_VALIDATE_EXCLUDE: ${{ inputs.exclude }}
         TOFU_VALIDATE_PROVIDER_MIRRORS: ${{ inputs.provider-mirrors }}
         TOFU_VALIDATE_STYLE: ${{ inputs.style }}
         TOFU_VALIDATE_BASE_REF: ${{ inputs.base-ref }}
         GH_TOKEN: ${{ inputs.github-token }}
-      run: go run ./cmd/tofu-workflows workspace validate
+      run: '"$TOFU_WORKFLOWS" workspace validate'

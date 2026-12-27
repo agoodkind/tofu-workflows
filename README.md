@@ -1,10 +1,12 @@
 # Tofu Workflows
 
-`tofu-workflows` provides OpenTofu workspace validation, Terrakube deployment queue automation, and release manifest updates under a single command-line tool and five GitHub Actions composite actions.
+`tofu-workflows` provides OpenTofu workspace validation, Terrakube deployment queue automation, and release manifest updates through a single command-line tool and GitHub Actions composite actions.
+
+The [setup action](actions/setup-tofu-workflows/action.yml) selects the latest stable CLI release for Linux or macOS on x64 or Arm64. It downloads the archive on a cache miss and verifies its SHA-256 digest on every run. Pinning a consumer action revision does not pin the installer or CLI.
 
 ## Validate workspaces with the composite action
 
-The [workspace validation action](actions/tofu-validate/action.yml) installs the Go toolchain declared in [go.mod](go.mod) and runs `tofu-workflows workspace validate` across discovered OpenTofu workspaces.
+The [workspace validation action](actions/tofu-validate/action.yml) runs `tofu-workflows workspace validate` across discovered OpenTofu workspaces.
 
 ```yaml
 permissions:
@@ -42,7 +44,7 @@ Validation action inputs:
 
 ## Queue deployments with the composite action
 
-The [Terrakube queue action](actions/terrakube-queue/action.yml) installs the Go toolchain declared in [go.mod](go.mod) and runs `tofu-workflows queue submit` against a checked-out configuration repository. Caller jobs require `id-token: write` permission so the CLI can request a GitHub OIDC token for the `terrakube-deploy` audience.
+The [Terrakube queue action](actions/terrakube-queue/action.yml) runs `tofu-workflows queue submit` against a checked-out configuration repository. Caller jobs require `id-token: write` permission so the CLI can request a GitHub OIDC token for the `terrakube-deploy` audience.
 
 ```yaml
 permissions:
@@ -91,7 +93,7 @@ jobs:
           checkout: 'true'
 ```
 
-With `checkout: 'true'`, the action posts **Preparing plan** before checkout and Go setup. It shows **Planning in progress** only while Terrakube reports a running job. If the commit affects zero enrolled workspaces, the action reports that result in the same comment.
+With `checkout: 'true'`, the action posts **Preparing plan** before checkout and CLI setup. It shows **Planning in progress** only while Terrakube reports a running job. If the commit affects zero enrolled workspaces, the action reports that result in the same comment.
 
 | Input | Default | Description |
 | --- | --- | --- |
@@ -123,7 +125,7 @@ jobs:
 
 ## Update release manifests with the composite action
 
-The [Terrakube release action](actions/terrakube-release/action.yml) installs the Go toolchain declared in [go.mod](go.mod) and runs `tofu-workflows release update` against a checked-out configuration repository. It reads `.github/terrakube/enrollments.json` from `origin/<branch>`, matches enabled deployments for `source-repository` that configure `release_manifest` and `release_mode`, and updates each manifest through the GitHub API either directly on `<branch>` or via a `release/<deployment>` pull request.
+The [Terrakube release action](actions/terrakube-release/action.yml) runs `tofu-workflows release update` against a checked-out configuration repository. It reads `.github/terrakube/enrollments.json` from `origin/<branch>`, matches enabled deployments for `source-repository` that configure `release_manifest` and `release_mode`, and updates each manifest through the GitHub API either directly on `<branch>` or via a `release/<deployment>` pull request.
 
 ```yaml
 permissions:
