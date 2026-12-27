@@ -966,13 +966,10 @@ func TestPlanCancelsSupersededReusesMatchingUsesMergeBaseAndRendersCleanDiff(t *
 	for _, want := range []string{
 		planCommentMarker,
 		"### 📋 Terrakube Plan (`" + prHead[:7] + "`)",
-		"| Workspace | Status | Changes | Run |",
-		"| --- | --- | --- | --- |",
-		"| `alpha` | 📝 Changes | `+1  ~0  -0` |",
-		"<summary>📝 <code>alpha</code> (<code>+1  ~0  -0</code>)</summary>",
+		"<tr><th>Workspace</th><th>Changes</th><th>Run</th></tr>",
+		"<tr><td><details><summary><code>alpha</code></summary>\n\n```diff",
+		`</details></td><td valign="top">🟢 +1</td>`,
 		testDashboardURL + "/organizations/" + submitTestOrgID + "/workspaces/" + submitTestAlphaWSID + "/runs/" + sub.id,
-		"<details>",
-		"```diff",
 		"OpenTofu will perform the following actions:",
 		`+   resource "null_resource" "alpha" {}`,
 	} {
@@ -985,7 +982,7 @@ func TestPlanCancelsSupersededReusesMatchingUsesMergeBaseAndRendersCleanDiff(t *
 		"\x1b[",
 		"Initializing the backend",
 		"Refreshing state",
-		"`beta`",
+		"<code>beta</code>",
 	} {
 		if strings.Contains(finalBody, unwanted) {
 			t.Fatalf("final comment unexpectedly contains %q:\n%s", unwanted, finalBody)
@@ -1072,11 +1069,8 @@ func TestPlanReusesExistingActiveJobForHeadCommit(t *testing.T) {
 
 	if !strings.Contains(
 		ghMock.comments[0].Body,
-		"| `alpha` | ✅ No changes | `+0  ~0  -0` | Run #405 |",
-	) || !strings.Contains(
-		ghMock.comments[0].Body,
-		"<summary>✅ <code>alpha</code> (No changes)</summary>",
-	) {
+		`<td valign="top">✅ No changes</td><td valign="top"><code>#405</code></td>`,
+	) || !strings.Contains(ghMock.comments[0].Body, "<summary><code>alpha</code></summary>") {
 		t.Fatalf("unexpected comment body:\n%s", ghMock.comments[0].Body)
 	}
 }
@@ -1165,8 +1159,8 @@ func TestPlanDoesNotReuseFailedJobForHeadCommit(t *testing.T) {
 	finalBody := ghMock.comments[0].Body
 	if !strings.Contains(
 		finalBody,
-		"| `alpha` | ✅ No changes | `+0  ~0  -0` | Run #"+sub.id+" |",
-	) || strings.Contains(finalBody, "Run #406") {
+		`<td valign="top">✅ No changes</td><td valign="top"><code>#`+sub.id+"</code></td>",
+	) || strings.Contains(finalBody, "#406") {
 		t.Fatalf("unexpected comment body:\n%s", finalBody)
 	}
 }
@@ -1240,8 +1234,8 @@ func TestPlanReturnsErrorAfterUpdatingCommentOnFailureAndTruncatesHugeOutput(t *
 	}
 
 	if !strings.Contains(body, "[❌ Plan failed](https://example.org/runs/42)") ||
-		!strings.Contains(body, "| `alpha` | ❌ Failed | | Run #") ||
-		!strings.Contains(body, "<summary>❌ <code>alpha</code> (Failed)</summary>") ||
+		!strings.Contains(body, `</details></td><td valign="top">❌ Failed</td>`) ||
+		!strings.HasSuffix(body, "</tr>\n</table>\n") ||
 		!strings.Contains(body, "Error: invalid attribute") ||
 		!strings.Contains(body, "output truncated") {
 		t.Fatalf("unexpected failed/truncated comment:\n%s", body[:min(len(body), 1000)])
@@ -1522,7 +1516,7 @@ func TestSubmitCommentPRPollsAppliesFallsBackToPlanAndHandlesFailure(t *testing.
 
 func TestRenderJobCommentFormattingAndCounts(t *testing.T) {
 	t.Run(
-		"plan with imports formats single Changes cell and summary",
+		"plan keeps each diff inside its workspace cell and shows nonzero counts",
 		func(t *testing.T) {
 			planOutput := "Plan: 72 to import, 1 to add, 2 to change, 3 to destroy.\n"
 			jobs := []trackedJob{
@@ -1544,27 +1538,22 @@ func TestRenderJobCommentFormattingAndCounts(t *testing.T) {
 				},
 			}
 
-			rendered := renderJobComment(
-				planCommentMarker,
+			rendered := renderPlanResults(
 				planCommentHeading,
-				runKindPlan,
 				"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
-				testDashboardURL,
-				submitTestOrgID,
+				planConfig{dashboardURL: testDashboardURL, organization: submitTestOrgID},
 				jobs,
 				true,
 			)
 
 			for _, want := range []string{
 				"### 📋 Terrakube Plan (`a1b2c3d`)",
-				"| Workspace | Status | Changes | Run |",
-				"| --- | --- | --- | --- |",
-				"| `app-prod` | 📝 Changes | `import:72  +1  ~2  -3` | [Run #41]",
-				"| `shared-dns` | ✅ No changes | `+0  ~0  -0` | [Run #42]",
-				"<summary>📝 <code>app-prod</code> (<code>import:72  +1  ~2  -3</code>)</summary>",
-				"<summary>✅ <code>shared-dns</code> (No changes)</summary>",
-				"```diff\n",
-				"```text\nNo changes.",
+				"This plan would destroy 3 resources!",
+				"<summary><code>app-prod</code></summary>\n\n```diff\n" + planOutput,
+				"📥 import:72&emsp;🟢 +1&emsp;🟡 ~2&emsp;🔴 <strong>-3</strong>",
+				`/runs/41">#41</a></td></tr>`,
+				"<summary><code>shared-dns</code></summary>\n\n```text\nNo changes.",
+				`<td valign="top">✅ No changes</td>`,
 			} {
 				if !strings.Contains(rendered, want) {
 					t.Fatalf("rendered plan with imports missing %q:\n%s", want, rendered)
@@ -2115,7 +2104,7 @@ func TestPlanStepSummaryEmptyAndFailure(t *testing.T) {
 			}
 
 			summary := string(summaryBytes)
-			if !strings.Contains(summary, "| `alpha` | ❌ Failed |") ||
+			if !strings.Contains(summary, `<td valign="top">❌ Failed</td>`) ||
 				!strings.Contains(summary, "Error: invalid configuration") {
 				t.Fatalf("unexpected failed plan summary:\n%s", summary)
 			}
@@ -2313,8 +2302,8 @@ func TestPlanSkipsRetiredWorkspaceRemovedFromHeadEnrollments(t *testing.T) {
 	}
 
 	if len(ghMock.comments) != 1 ||
-		!strings.Contains(ghMock.comments[0].Body, "| `alpha` |") ||
-		strings.Contains(ghMock.comments[0].Body, "`beta`") {
+		!strings.Contains(ghMock.comments[0].Body, "<code>alpha</code>") ||
+		strings.Contains(ghMock.comments[0].Body, "<code>beta</code>") {
 		t.Fatalf("unexpected comment body:\n%s", ghMock.comments[0].Body)
 	}
 }
@@ -2524,7 +2513,10 @@ func TestPlanDestructiveGateRequiresAllowDestroyLabel(t *testing.T) {
 				t.Fatalf("expected errDestructivePlanBlocked, got %v", err)
 			}
 
-			if len(comments) != 1 || !strings.Contains(comments[0], allowDestroyLabel) {
+			want := "> ⛔ **This plan would destroy 2 resources!**  \n" +
+				"> The pull request requires the `allow-destroy` label."
+			if len(comments) != 1 || !strings.Contains(comments[0], want) ||
+				!strings.Contains(comments[0], "🟢 +1&emsp;🔴 <strong>-2</strong>") {
 				t.Fatalf("expected comment with allow-destroy warning, got %v", comments)
 			}
 		},
@@ -2538,7 +2530,9 @@ func TestPlanDestructiveGateRequiresAllowDestroyLabel(t *testing.T) {
 				t.Fatalf("expected nil error with allow-destroy label, got %v", err)
 			}
 
-			if len(comments) != 1 || strings.Contains(comments[0], allowDestroyLabel) {
+			if len(comments) != 1 || strings.Contains(comments[0], allowDestroyLabel) ||
+				strings.Contains(comments[0], "⛔") ||
+				!strings.Contains(comments[0], "🔴 <strong>-2</strong>") {
 				t.Fatalf("expected clean plan comment, got %v", comments)
 			}
 		},
