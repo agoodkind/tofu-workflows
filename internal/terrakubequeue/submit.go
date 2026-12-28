@@ -402,17 +402,16 @@ func ensureDirectWorkspaceVerified(
 }
 
 type applyPRCommentTarget struct {
-	github    githubClient
-	prNumber  int
-	commentID int64
-	active    bool
+	github          githubClient
+	prNumber        int
+	mainPlan, apply stageComment
+	active          bool
 }
 
 func (service Service) prepareApplyPRComment(
 	ctx context.Context,
 	cfg submitConfig,
 	headSHA string,
-	jobs []trackedJob,
 ) (applyPRCommentTarget, error) {
 	token := strings.TrimSpace(
 		resolveSetting(
@@ -457,45 +456,42 @@ func (service Service) prepareApplyPRComment(
 		return applyPRCommentTarget{}, nil
 	}
 
-	commentID, _, err := github.findStickyComment(ctx, prNumber, applyCommentMarker)
+	target := applyPRCommentTarget{github: github, prNumber: prNumber, active: true}
+	target.mainPlan.id, _, err = github.findStickyComment(ctx, prNumber, mainPlanMarker)
 	if err != nil {
-		slog.ErrorContext(ctx, "find existing apply comment", "pr", prNumber, "err", err)
-
-		return applyPRCommentTarget{}, fmt.Errorf(
-			"find existing apply comment on PR #%d: %w",
-			prNumber,
-			err,
-		)
+		return target, err
 	}
 
-	pendingBody := renderJobComment(
-		applyCommentMarker,
-		applyCommentHeading,
-		runKindApply,
-		headSHA,
-		cfg.dashboardURL,
-		cfg.organization,
-		jobs,
-		false,
-	)
+	target.apply.id, _, err = github.findStickyComment(ctx, prNumber, applyCommentMarker)
 
-	commentID, err = github.upsertStickyComment(ctx, prNumber, commentID, pendingBody)
-	if err != nil {
-		slog.ErrorContext(ctx, "post queued apply comment", "pr", prNumber, "err", err)
+	return target, err
+}
 
-		return applyPRCommentTarget{}, fmt.Errorf(
-			"post queued apply comment on PR #%d: %w",
-			prNumber,
-			err,
-		)
+type stageComment struct {
+	id   int64
+	body string
+}
+
+func (target *applyPRCommentTarget) publish(
+	ctx context.Context,
+	stage *stageComment,
+	body string,
+) error {
+	if !target.active || stage.body == body {
+		return nil
 	}
 
-	return applyPRCommentTarget{
-		github:    github,
-		prNumber:  prNumber,
-		commentID: commentID,
-		active:    true,
-	}, nil
+	commentID, err := target.github.upsertStickyComment(ctx, target.prNumber, stage.id, body)
+	if err != nil {
+		slog.ErrorContext(ctx, "update deployment comment", "pr", target.prNumber, "err", err)
+
+		return fmt.Errorf("update deployment comment on PR #%d: %w", target.prNumber, err)
+	}
+
+	stage.id = commentID
+	stage.body = body
+
+	return nil
 }
 
 func (service Service) commentApplyStep(
@@ -504,7 +500,7 @@ func (service Service) commentApplyStep(
 	headSHA string,
 	jobs []trackedJob,
 ) error {
-	prTarget, err := service.prepareApplyPRComment(ctx, cfg, headSHA, jobs)
+	prTarget, err := service.prepareApplyPRComment(ctx, cfg, headSHA)
 	if err != nil {
 		return err
 	}
@@ -517,7 +513,45 @@ func (service Service) commentApplyStep(
 		Token:        service.deps.Token,
 		Client:       service.deps.HTTPClient,
 	}
-	polling := jobPolling{wait: service.deps.Wait}
+
+	plans, applies := slices.Clone(jobs), slices.Clone(jobs)
+	for i := range jobs {
+		plans[i].status = reconcile.StatusPending
+		applies[i].status = reconcile.StatusPending
+	}
+
+	var mainBody, applyBody string
+	publish := func() error {
+		mainBody = renderJobComment(
+			mainPlanMarker,
+			mainPlanHeading,
+			runKindPlan,
+			headSHA,
+			cfg.dashboardURL,
+			cfg.organization,
+			plans,
+		)
+		applyBody = renderJobComment(
+			applyCommentMarker,
+			applyCommentHeading,
+			runKindApply,
+			headSHA,
+			cfg.dashboardURL,
+			cfg.organization,
+			applies,
+		)
+		if err := prTarget.publish(ctx, &prTarget.mainPlan, mainBody); err != nil {
+			return err
+		}
+
+		return prTarget.publish(ctx, &prTarget.apply, applyBody)
+	}
+	polling := jobPolling{
+		wait:     service.deps.Wait,
+		plans:    plans,
+		applies:  applies,
+		progress: publish,
+	}
 	if err := service.pollTrackedJobs(
 		ctx,
 		baseClient,
@@ -528,89 +562,19 @@ func (service Service) commentApplyStep(
 		return err
 	}
 
-	if err := populateApplyJobOutputs(ctx, baseClient, jobs); err != nil {
-		return err
-	}
-
 	service.annotateStateFailures(cfg, jobs)
+	publishErr := publish()
+	summaryErr := writeStepSummary(ctx, service.deps.Environment, mainBody+"\n"+applyBody)
 
-	finalBody := renderJobComment(
-		applyCommentMarker,
-		applyCommentHeading,
-		runKindApply,
-		headSHA,
-		cfg.dashboardURL,
-		cfg.organization,
-		jobs,
-		true,
-	)
-	if err := writeStepSummary(ctx, service.deps.Environment, finalBody); err != nil {
-		return err
+	if publishErr != nil {
+		return publishErr
 	}
 
-	if prTarget.active {
-		if _, err := prTarget.github.upsertStickyComment(
-			ctx,
-			prTarget.prNumber,
-			prTarget.commentID,
-			finalBody,
-		); err != nil {
-			slog.ErrorContext(
-				ctx,
-				"update final apply comment",
-				"pr",
-				prTarget.prNumber,
-				"err",
-				err,
-			)
-
-			return fmt.Errorf("update final apply comment on PR #%d: %w", prTarget.prNumber, err)
-		}
+	if summaryErr != nil {
+		return summaryErr
 	}
 
 	return failedJobsError(ctx, jobs)
-}
-
-func populateApplyJobOutputs(
-	ctx context.Context,
-	baseClient apiClient,
-	jobs []trackedJob,
-) error {
-	for index := range jobs {
-		client := baseClient
-		client.Workspace = jobs[index].workspaceID
-
-		cleaned, fromApply, err := fetchApplyStepOutput(ctx, client, jobs[index].jobID)
-		if err != nil {
-			slog.ErrorContext(
-				ctx,
-				"fetch apply output",
-				"workspace",
-				jobs[index].workspaceName,
-				"job",
-				jobs[index].jobID,
-				"err",
-				err,
-			)
-
-			return fmt.Errorf(
-				"fetch apply output for %s (job %s): %w",
-				jobs[index].workspaceName,
-				jobs[index].jobID,
-				err,
-			)
-		}
-
-		jobs[index].counts = extractApplyCounts(jobs[index].status, cleaned)
-		if fromApply {
-			jobs[index].output = trimApplyOutput(cleaned)
-			jobs[index].stateFailure = stateFailureNotice(jobs[index].status, cleaned)
-		} else {
-			jobs[index].output = trimPlanOutput(cleaned)
-		}
-	}
-
-	return nil
 }
 
 func firstParentSteps(

@@ -130,7 +130,6 @@ func (comment *planComment) progress(
 		cfg.dashboardURL,
 		cfg.organization,
 		jobs,
-		false,
 	)
 
 	return comment.publish(ctx, body)

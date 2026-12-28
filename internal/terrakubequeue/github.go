@@ -168,7 +168,7 @@ func (client githubClient) findStickyComment(
 		}
 
 		for _, comment := range comments {
-			if strings.Contains(comment.GetBody(), marker) {
+			if strings.HasPrefix(comment.GetBody(), marker) {
 				return comment.GetID(), true, nil
 			}
 		}

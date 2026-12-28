@@ -543,7 +543,8 @@ func (service Service) publishAndFinishPRPlans(
 	jobs []trackedJob,
 ) error {
 	polling := jobPolling{
-		wait: service.deps.WaitPlan,
+		wait:  service.deps.WaitPlan,
+		plans: jobs,
 		progress: func() error {
 			return comment.progress(ctx, cfg, headSHA, jobs)
 		},
@@ -557,34 +558,6 @@ func (service Service) publishAndFinishPRPlans(
 		polling,
 	); err != nil {
 		return err
-	}
-
-	for index := range jobs {
-		api := service.planAPIClient(cfg, jobs[index].workspaceID)
-
-		cleaned, err := fetchPlanStepOutput(ctx, api, jobs[index].jobID)
-		if err != nil {
-			slog.ErrorContext(
-				ctx,
-				"fetch plan output",
-				"workspace",
-				jobs[index].workspaceName,
-				"job",
-				jobs[index].jobID,
-				"err",
-				err,
-			)
-
-			return fmt.Errorf(
-				"fetch plan output for %s (job %s): %w",
-				jobs[index].workspaceName,
-				jobs[index].jobID,
-				err,
-			)
-		}
-
-		jobs[index].counts = extractPlanCounts(jobs[index].status, cleaned)
-		jobs[index].output = trimPlanOutput(cleaned)
 	}
 
 	result := failedJobsError(ctx, jobs)
@@ -621,8 +594,9 @@ func (service Service) publishAndFinishPRPlans(
 }
 
 type jobPolling struct {
-	wait     func(context.Context) error
-	progress func() error
+	plans, applies []trackedJob
+	wait           func(context.Context) error
+	progress       func() error
 }
 
 func (service Service) pollTrackedJobs(
@@ -639,6 +613,10 @@ func (service Service) pollTrackedJobs(
 	for {
 		pendingCount, err := countPendingJobs(ctx, jobs)
 		if err != nil {
+			return err
+		}
+
+		if err := polling.refresh(ctx, baseClient, streamer, jobs); err != nil {
 			return err
 		}
 

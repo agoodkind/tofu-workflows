@@ -26,12 +26,16 @@ type jobStreamer struct {
 	writer     io.Writer
 	offsets    map[string]int
 	lastHeader string
+	steps      map[string][]jobStep
+	finished   map[string]string
 }
 
 func newJobStreamer(writer io.Writer) *jobStreamer {
 	return &jobStreamer{
-		writer:  writer,
-		offsets: map[string]int{},
+		writer:   writer,
+		steps:    make(map[string][]jobStep),
+		finished: make(map[string]string),
+		offsets:  map[string]int{},
 	}
 }
 
@@ -60,10 +64,6 @@ func (streamer *jobStreamer) flushInitialJobs(
 	baseClient apiClient,
 	jobs []trackedJob,
 ) {
-	if streamer.writer == nil {
-		return
-	}
-
 	for _, job := range jobs {
 		if job.status != reconcile.StatusRunning && !isTerminalStatus(job.status) {
 			continue
@@ -81,11 +81,7 @@ func (streamer *jobStreamer) onJobPolled(
 	job trackedJob,
 	prevStatus reconcile.Status,
 ) {
-	if streamer.writer == nil {
-		return
-	}
-
-	if job.status != prevStatus {
+	if streamer.writer != nil && job.status != prevStatus {
 		streamer.write(
 			fmt.Sprintf(
 				streamStatusFormat,
@@ -105,10 +101,7 @@ func (streamer *jobStreamer) flushJobSteps(
 	job trackedJob,
 	jobTerminal bool,
 ) {
-	if streamer.writer == nil {
-		return
-	}
-
+	delete(streamer.steps, job.jobID)
 	steps, err := client.listJobSteps(ctx, job.jobID)
 	if err != nil {
 		slog.DebugContext(
@@ -122,6 +115,11 @@ func (streamer *jobStreamer) flushJobSteps(
 			err,
 		)
 
+		return
+	}
+
+	streamer.steps[job.jobID] = steps
+	if streamer.writer == nil {
 		return
 	}
 
@@ -142,6 +140,11 @@ func (streamer *jobStreamer) flushStepOutput(
 	step jobStep,
 	jobTerminal bool,
 ) {
+	key := job.jobID + stepKeySeparator + step.ID
+	if _, ok := streamer.finished[key]; ok {
+		return
+	}
+
 	raw, err := client.readStepOutput(ctx, job.jobID, step.ID)
 	if err != nil {
 		slog.DebugContext(
@@ -160,7 +163,10 @@ func (streamer *jobStreamer) flushStepOutput(
 		return
 	}
 
-	key := job.jobID + stepKeySeparator + step.ID
+	if isStepDone(step, jobTerminal) && raw != "" {
+		streamer.finished[key] = stripANSI(raw)
+	}
+
 	offset := streamer.offsets[key]
 	end := stepFlushEnd(raw, isStepDone(step, jobTerminal))
 	if end <= offset {
