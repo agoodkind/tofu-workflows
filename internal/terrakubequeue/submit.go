@@ -468,20 +468,29 @@ func (service Service) prepareApplyPRComment(
 }
 
 type stageComment struct {
-	id   int64
-	body string
+	id     int64
+	series commentSeries
 }
 
 func (target *applyPRCommentTarget) publish(
 	ctx context.Context,
 	stage *stageComment,
-	body string,
+	marker string,
+	pages []string,
 ) error {
-	if !target.active || stage.body == body {
+	if !target.active {
 		return nil
 	}
 
-	commentID, err := target.github.upsertStickyComment(ctx, target.prNumber, stage.id, body)
+	commentID, err := stage.series.publish(
+		ctx,
+		target.github,
+		target.prNumber,
+		stage.id,
+		marker,
+		pages,
+		nil,
+	)
 	if err != nil {
 		slog.ErrorContext(ctx, "update deployment comment", "pr", target.prNumber, "err", err)
 
@@ -489,7 +498,6 @@ func (target *applyPRCommentTarget) publish(
 	}
 
 	stage.id = commentID
-	stage.body = body
 
 	return nil
 }
@@ -520,9 +528,12 @@ func (service Service) commentApplyStep(
 		applies[i].status = reconcile.StatusPending
 	}
 
-	var mainBody, applyBody string
-	publish := func() error {
-		mainBody = renderJobComment(
+	var mainPages, applyPages []string
+	publish := func(final bool) error {
+		prTarget.mainPlan.series.deferCleanup = !final
+		prTarget.apply.series.deferCleanup = !final
+
+		mainPages = renderJobComment(
 			mainPlanMarker,
 			mainPlanHeading,
 			runKindPlan,
@@ -531,7 +542,7 @@ func (service Service) commentApplyStep(
 			cfg.organization,
 			plans,
 		)
-		applyBody = renderJobComment(
+		applyPages = renderJobComment(
 			applyCommentMarker,
 			applyCommentHeading,
 			runKindApply,
@@ -540,17 +551,17 @@ func (service Service) commentApplyStep(
 			cfg.organization,
 			applies,
 		)
-		if err := prTarget.publish(ctx, &prTarget.mainPlan, mainBody); err != nil {
+		if err := prTarget.publish(ctx, &prTarget.mainPlan, mainPlanMarker, mainPages); err != nil {
 			return err
 		}
 
-		return prTarget.publish(ctx, &prTarget.apply, applyBody)
+		return prTarget.publish(ctx, &prTarget.apply, applyCommentMarker, applyPages)
 	}
 	polling := jobPolling{
 		wait:     service.deps.Wait,
 		plans:    plans,
 		applies:  applies,
-		progress: publish,
+		progress: func() error { return publish(false) },
 	}
 	if err := service.pollTrackedJobs(
 		ctx,
@@ -563,8 +574,9 @@ func (service Service) commentApplyStep(
 	}
 
 	service.annotateStateFailures(cfg, jobs)
-	publishErr := publish()
-	summaryErr := writeStepSummary(ctx, service.deps.Environment, mainBody+"\n"+applyBody)
+	publishErr := publish(true)
+	summary := strings.Join(mainPages, "\n") + "\n" + strings.Join(applyPages, "\n")
+	summaryErr := writeStepSummary(ctx, service.deps.Environment, summary)
 
 	if publishErr != nil {
 		return publishErr

@@ -12,24 +12,21 @@ import (
 )
 
 const (
-	mainPlanMarker          = "<!-- terrakube-main-plan -->"
-	mainPlanHeading         = "📋 Terrakube Plan (Main)"
-	planCommentMarker       = "<!-- terrakube-plan -->"
-	applyCommentMarker      = "<!-- terrakube-apply -->"
-	planCommentHeading      = "🔍 Terrakube Plan (PR)"
-	applyCommentHeading     = "🚀 Terrakube Apply (Main)"
-	stepStatusNotExecuted   = "notExecuted"
-	dashboardRunPathFormat  = "/organizations/%s/workspaces/%s/runs/%s"
-	shortSHALength          = 7
-	maxCommentBytes         = 58000
-	minOutputBudgetBytes    = 64
-	defaultFenceLength      = 3
-	codeFenceLangText       = "text"
-	codeFenceLangDiff       = "diff"
-	diffLineMatchLen        = 4
-	diffLineIndentIdx       = 1
-	diffLineSymbolIdx       = 2
-	diffLineRestIdx         = 3
+	mainPlanMarker         = "<!-- terrakube-main-plan -->"
+	mainPlanHeading        = "📋 Terrakube Plan (Main)"
+	planCommentMarker      = "<!-- terrakube-plan -->"
+	applyCommentMarker     = "<!-- terrakube-apply -->"
+	planCommentHeading     = "🔍 Terrakube Plan (PR)"
+	applyCommentHeading    = "🚀 Terrakube Apply (Main)"
+	stepStatusNotExecuted  = "notExecuted"
+	dashboardRunPathFormat = "/organizations/%s/workspaces/%s/runs/%s"
+	shortSHALength         = 7
+	maxCommentBytes        = 58000
+	minOutputBudgetBytes   = 64
+	defaultFenceLength     = 3
+	codeFenceLangText      = "text"
+	codeFenceLangDiff      = "diff"
+
 	resourceCountMatchLen   = 5
 	resourceCountImportIdx  = 1
 	resourceCountAddIdx     = 2
@@ -79,7 +76,6 @@ var (
 	applySummaryPattern = regexp.MustCompile(
 		`Apply complete! Resources: (?:([0-9]+) imported, )?([0-9]+) added, ([0-9]+) changed, ([0-9]+) destroyed\.`,
 	)
-	planDiffLinePattern = regexp.MustCompile(`^([ \t]+)([+-]|-\/\+|\+\/-)([ \t].*|$)`)
 )
 
 type resourceCounts struct {
@@ -298,10 +294,10 @@ func trimPlanOutput(cleaned string) string {
 			"Note: Objects have changed outside of",
 			"OpenTofu used the selected providers",
 			"Terraform used the selected providers",
-			"OpenTofu will perform the following actions:",
-			"Terraform will perform the following actions:",
+			openTofuActions,
+			terraformActions,
 			"No changes.",
-			"Changes to Outputs:",
+			planOutputs,
 			"Plan:",
 			"╷",
 			"Error:",
@@ -453,18 +449,18 @@ func renderPlanResults(
 	cfg planConfig,
 	jobs []trackedJob,
 	blocked bool,
-) string {
-	header := fmt.Sprintf(
-		"%s\n### %s (`%s`)\n\n",
-		planCommentMarker,
-		heading,
-		shortCommitSHA(headSHA),
-	)
+) []string {
+	header := commentHeading(heading, headSHA)
+	first := planCommentMarker + "\n" + header
 	if blocked {
-		header += planWarning(jobs)
+		first += planWarning(jobs)
 	}
 
-	return renderTable(header, runKindPlan, cfg.dashboardURL, cfg.organization, jobs)
+	return renderComments(first, header, runKindPlan, cfg.dashboardURL, cfg.organization, jobs)
+}
+
+func commentHeading(heading, sha string) string {
+	return fmt.Sprintf("### %s (`%s`)\n\n", heading, shortCommitSHA(sha))
 }
 
 func renderJobComment(
@@ -475,93 +471,51 @@ func renderJobComment(
 	dashboardURL string,
 	orgID string,
 	jobs []trackedJob,
-) string {
-	header := fmt.Sprintf("%s\n### %s (`%s`)\n\n", marker, heading, shortCommitSHA(sha))
-	if kind == runKindPlan {
-		if status := planStatus(jobs); status != "" {
-			header += status + "\n\n"
-		}
-	}
+) []string {
+	header := commentHeading(heading, sha)
 
-	return renderTable(header, kind, dashboardURL, orgID, jobs)
+	return renderComments(marker+"\n"+header, header, kind, dashboardURL, orgID, jobs)
 }
 
-func renderTable(
-	header string,
-	kind runKind,
-	dashboardURL string,
-	orgID string,
-	jobs []trackedJob,
-) string {
-	var body strings.Builder
-	body.WriteString(header)
-	const endTable = "</table>\n"
-
-	body.WriteString("<table>\n<tr><th>Workspace</th><th>Changes</th><th>Run</th></tr>\n")
-
-	budget := (maxCommentBytes - body.Len() - len(endTable)) / max(1, len(jobs))
-
-	for _, job := range jobs {
-		label := "#" + html.EscapeString(job.jobID)
-		link := "<code>" + label + "</code>"
-		url := formatRunURL(dashboardURL, orgID, job.workspaceID, job.jobID)
-		if url != "" {
-			link = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(url), label)
-		}
-
-		prefix := "<tr><td><details><summary><code>" + html.EscapeString(job.workspaceName) +
-			"</code></summary>\n\n"
-		suffix := fmt.Sprintf(
-			"</details></td><td valign=\"top\">%s</td><td valign=\"top\">%s</td></tr>\n",
-			stageChanges(job, kind),
-			link,
-		)
-		if isActiveStatus(job.status) || job.skipped ||
-			(kind == runKindApply && job.status == reconcile.StatusNoChanges && job.output == "") {
-			body.WriteString(
-				"<tr><td><code>" + html.EscapeString(
-					job.workspaceName,
-				) + "</code>" + strings.TrimPrefix(suffix, "</details>"),
-			)
-
-			continue
-		}
-
-		body.WriteString(prefix)
-		writeJobOutput(&body, job, kind, budget-len(prefix)-len(suffix))
-		body.WriteString(suffix)
+func workspaceRow(job trackedJob, kind runKind, dashboardURL, orgID string) string {
+	label := "#" + html.EscapeString(job.jobID)
+	link := "<code>" + label + "</code>"
+	if url := formatRunURL(dashboardURL, orgID, job.workspaceID, job.jobID); url != "" {
+		link = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(url), label)
 	}
 
-	body.WriteString(endTable)
-
-	return truncateOutput(body.String(), maxCommentBytes)
+	return fmt.Sprintf(
+		"<tr><td><code>%s</code></td><td valign=\"top\">%s</td><td valign=\"top\">%s</td></tr>\n",
+		html.EscapeString(job.workspaceName),
+		stageChanges(job, kind),
+		link,
+	)
 }
 
-func writeJobOutput(body *strings.Builder, job trackedJob, kind runKind, budget int) {
+func workspaceOutput(job trackedJob, kind runKind) (string, string) {
+	if isActiveStatus(job.status) || job.skipped || job.status == reconcile.StatusNoChanges {
+		return "", ""
+	}
+
+	if kind == runKindPlan && !isFailureStatus(job.status) {
+		changes := planChanges(job.output)
+		if changes != "" {
+			return changes, codeFenceLangDiff
+		}
+
+		if job.counts.hasCounts && !job.counts.hasChanges() {
+			return "", ""
+		}
+
+		return "Terrakube did not return a recognizable plan diff. Check the workspace run.", codeFenceLangText
+	}
+
 	output := strings.TrimSpace(job.output)
 	if output == "" {
 		output = emptyOutputMessage
 	}
 
-	lang := codeFenceLangText
-	if kind == runKindPlan && !isFailureStatus(job.status) && job.counts.hasChanges() {
-		output = formatPlanDiff(output)
-		lang = codeFenceLangDiff
-	}
-
-	fence := safeCodeFence(output)
-	prefix := fence + lang + "\n"
-	suffix := "\n" + fence + "\n\n"
-	budget -= len(prefix) + len(suffix)
-	if job.status == reconcile.StatusFailed {
-		output = truncateFailedOutput(output, budget)
-	} else {
-		output = truncateOutput(output, budget)
-	}
-
-	body.WriteString(prefix)
-	body.WriteString(output)
-	body.WriteString(suffix)
+	return output, codeFenceLangText
 }
 
 func formatStatusCell(emoji, label string) string {
@@ -659,23 +613,4 @@ func truncateFailedOutput(content string, maxBytes int) string {
 	}
 
 	return head + middleTruncationNotice + tail
-}
-
-func formatPlanDiff(output string) string {
-	lines := strings.Split(output, "\n")
-
-	for index, line := range lines {
-		matches := planDiffLinePattern.FindStringSubmatch(line)
-		if len(matches) != diffLineMatchLen {
-			continue
-		}
-
-		indent := matches[diffLineIndentIdx]
-		symbol := matches[diffLineSymbolIdx]
-		rest := matches[diffLineRestIdx]
-
-		lines[index] = symbol[:1] + indent + symbol[1:] + rest
-	}
-
-	return strings.Join(lines, "\n")
 }

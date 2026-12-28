@@ -305,8 +305,9 @@ func jobResource(job *mockTerrakubeJob) resource {
 }
 
 type mockGitHubComment struct {
-	ID   int64  `json:"id"`
-	Body string `json:"body"`
+	ID   int64             `json:"id"`
+	Body string            `json:"body"`
+	User map[string]string `json:"user,omitempty"`
 }
 
 type mockGitHubCommentPayload struct {
@@ -432,7 +433,11 @@ func (mock *mockGitHubHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		mock.postCount++
 		mock.nextCommentID++
-		created := mockGitHubComment{ID: mock.nextCommentID, Body: payload.Body}
+		created := mockGitHubComment{
+			ID:   mock.nextCommentID,
+			Body: payload.Body,
+			User: map[string]string{"login": actionsBot},
+		}
 		mock.comments = append(mock.comments, created)
 		mock.commentBodies = append(mock.commentBodies, payload.Body)
 		w.WriteHeader(http.StatusCreated)
@@ -441,16 +446,8 @@ func (mock *mockGitHubHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.Method == http.MethodGet && strings.HasPrefix(subPath, "/issues/comments/") {
-		for _, comment := range mock.comments {
-			if subPath == fmt.Sprintf("/issues/comments/%d", comment.ID) {
-				_ = json.NewEncoder(w).Encode(comment)
-
-				return
-			}
-		}
-
-		http.NotFound(w, r)
+	if r.Method == http.MethodGet || r.Method == http.MethodDelete {
+		mock.readOrDeleteComment(w, r, subPath)
 
 		return
 	}
@@ -477,6 +474,31 @@ func (mock *mockGitHubHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		http.NotFound(w, r)
+
+		return
+	}
+
+	http.NotFound(w, r)
+}
+
+func (mock *mockGitHubHTTP) readOrDeleteComment(
+	w http.ResponseWriter,
+	r *http.Request,
+	path string,
+) {
+	for i, comment := range mock.comments {
+		if path != fmt.Sprintf("/issues/comments/%d", comment.ID) {
+			continue
+		}
+
+		if r.Method == http.MethodDelete {
+			mock.comments = slices.Delete(mock.comments, i, i+1)
+			w.WriteHeader(http.StatusNoContent)
+
+			return
+		}
+
+		_ = json.NewEncoder(w).Encode(comment)
 
 		return
 	}
@@ -700,7 +722,7 @@ func TestSupersededPlanCannotReplaceNewerProgress(t *testing.T) {
 	mock.mu.Lock()
 	prepareTestComment(mock, "def")
 	mock.mu.Unlock()
-	err = comment.publish(t.Context(), "old result")
+	err = comment.publish(t.Context(), []string{"old result"})
 	if !errors.Is(err, errPlanSuperseded) || mock.patchCount != 0 {
 		t.Fatalf("superseded run wrote %d updates, error %v", mock.patchCount, err)
 	}
@@ -967,10 +989,9 @@ func TestPlanCancelsSupersededReusesMatchingUsesMergeBaseAndRendersCleanDiff(t *
 		planCommentMarker,
 		"### 🔍 Terrakube Plan (PR) (`" + prHead[:7] + "`)",
 		"<tr><th>Workspace</th><th>Changes</th><th>Run</th></tr>",
-		"<tr><td><details><summary><code>alpha</code></summary>\n\n```diff",
-		`</details></td><td valign="top">🟢 +1</td>`,
+		"</table>\n\n<details><summary><code>alpha</code></summary>\n\n```diff",
+		`</td><td valign="top">🟢 +1</td>`,
 		testDashboardURL + "/organizations/" + submitTestOrgID + "/workspaces/" + submitTestAlphaWSID + "/runs/" + sub.id,
-		"OpenTofu will perform the following actions:",
 		`+   resource "null_resource" "alpha" {}`,
 	} {
 		if !strings.Contains(finalBody, want) {
@@ -982,6 +1003,8 @@ func TestPlanCancelsSupersededReusesMatchingUsesMergeBaseAndRendersCleanDiff(t *
 		"\x1b[",
 		"Initializing the backend",
 		"Refreshing state",
+		"OpenTofu will perform the following actions:",
+		"Plan: 1 to add",
 		"<code>beta</code>",
 	} {
 		if strings.Contains(finalBody, unwanted) {
@@ -1070,7 +1093,7 @@ func TestPlanReusesExistingActiveJobForHeadCommit(t *testing.T) {
 	if !strings.Contains(
 		ghMock.comments[0].Body,
 		`<td valign="top">✅ No changes</td><td valign="top"><code>#405</code></td>`,
-	) || !strings.Contains(ghMock.comments[0].Body, "<summary><code>alpha</code></summary>") {
+	) || strings.Contains(ghMock.comments[0].Body, "<details>") {
 		t.Fatalf("unexpected comment body:\n%s", ghMock.comments[0].Body)
 	}
 }
@@ -1234,8 +1257,8 @@ func TestPlanReturnsErrorAfterUpdatingCommentOnFailureAndTruncatesHugeOutput(t *
 	}
 
 	if !strings.Contains(body, "[❌ Plan failed](https://example.org/runs/42)") ||
-		!strings.Contains(body, `</details></td><td valign="top">❌ Failed</td>`) ||
-		!strings.HasSuffix(body, "</tr>\n</table>\n") ||
+		!strings.Contains(body, `</td><td valign="top">❌ Failed</td>`) ||
+		!strings.HasSuffix(body, "</details>\n") ||
 		!strings.Contains(body, "Error: invalid attribute") ||
 		!strings.Contains(body, "output truncated") {
 		t.Fatalf("unexpected failed/truncated comment:\n%s", body[:min(len(body), 1000)])
@@ -1249,7 +1272,8 @@ func TestPlanReportsCompletedWorkspaceWhileAnotherIsPending(t *testing.T) {
 		workspaceID: submitTestAlphaWSID,
 		steps:       []jobStep{{ID: testPlanStepUUID, Name: "Plan", Status: stepStatusCompleted}},
 		stepOutputs: map[string]string{
-			testPlanStepUUID: "Plan: 15 to add, 8 to change, 0 to destroy.",
+			testPlanStepUUID: "OpenTofu will perform the following actions:\n" +
+				"  + resource \"null_resource\" \"ready\" {}\nPlan: 1 to add, 0 to change, 0 to destroy.",
 		},
 	})
 	server := httptest.NewTLSServer(backend)
@@ -1286,7 +1310,7 @@ func TestPlanReportsCompletedWorkspaceWhileAnotherIsPending(t *testing.T) {
 				"",
 				submitTestOrgID,
 				jobs,
-			)
+			)[0]
 
 			return context.Canceled
 		},
@@ -1298,8 +1322,8 @@ func TestPlanReportsCompletedWorkspaceWhileAnotherIsPending(t *testing.T) {
 
 	for _, want := range []string{
 		"<summary><code>alpha</code></summary>",
-		"🟢 +15&emsp;🟡 ~8",
-		"Plan: 15 to add",
+		"🟢 +1",
+		`+   resource "null_resource" "ready"`,
 		"<td><code>beta</code></td>",
 		"⏳ Pending",
 	} {
@@ -1330,7 +1354,7 @@ func TestFailedMainPlanSkipsApply(t *testing.T) {
 		"",
 		"",
 		polling.applies,
-	)
+	)[0]
 	if !strings.Contains(body, "⏭️ Skipped") || strings.Contains(body, "<details>") {
 		t.Fatal(body)
 	}
@@ -1454,7 +1478,7 @@ func TestSubmitReportsPlanAndApplySeparately(t *testing.T) {
 
 			main, apply := ghMock.comments[1].Body, ghMock.comments[2].Body
 			if !strings.HasPrefix(main, mainPlanMarker) ||
-				!strings.Contains(main, "Plan: 1 to add") ||
+				!strings.Contains(main, "🟢 +1") ||
 				strings.Contains(main, "Apply complete!") {
 				t.Fatal(main)
 			}
@@ -1618,9 +1642,10 @@ func TestSubmitReportsPlanAndApplySeparately(t *testing.T) {
 
 func TestRenderJobCommentFormattingAndCounts(t *testing.T) {
 	t.Run(
-		"plan keeps each diff inside its workspace cell and shows nonzero counts",
+		"plan shows diffs below the table and nonzero counts in each row",
 		func(t *testing.T) {
-			planOutput := "Plan: 72 to import, 1 to add, 2 to change, 3 to destroy.\n"
+			planOutput := "OpenTofu will perform the following actions:\n" +
+				"  + resource \"null_resource\" \"app\" {}\nPlan: 72 to import, 1 to add, 2 to change, 3 to destroy.\n"
 			jobs := []trackedJob{
 				{
 					workspaceName: "app-prod",
@@ -1646,15 +1671,14 @@ func TestRenderJobCommentFormattingAndCounts(t *testing.T) {
 				planConfig{dashboardURL: testDashboardURL, organization: submitTestOrgID},
 				jobs,
 				true,
-			)
+			)[0]
 
 			for _, want := range []string{
 				"### 🔍 Terrakube Plan (PR) (`a1b2c3d`)",
 				"This plan would destroy 3 resources!",
-				"<summary><code>app-prod</code></summary>\n\n```diff\n" + planOutput,
+				"</table>\n\n<details><summary><code>app-prod</code></summary>\n\n```diff\n",
 				"📥 import:72&emsp;🟢 +1&emsp;🟡 ~2&emsp;🔴 <strong>-3</strong>",
 				`/runs/41">#41</a></td></tr>`,
-				"<summary><code>shared-dns</code></summary>\n\n```text\nNo changes.",
 				`<td valign="top">✅ No changes</td>`,
 			} {
 				if !strings.Contains(rendered, want) {
@@ -1707,7 +1731,8 @@ func TestRenderJobCommentFormattingAndCounts(t *testing.T) {
 					"    }",
 					"",
 					`-  /+ resource "proxmox_acl" "replaced" {`,
-					`      ~ role = "a" -> "b"`,
+					`-       role = "a"`,
+					`+       role = "b"`,
 					"    }",
 					"",
 					"Plan: 1 to add, 1 to change, 1 to destroy.",
@@ -1792,7 +1817,7 @@ func TestRenderJobCommentFormattingAndCounts(t *testing.T) {
 				"",
 				submitTestOrgID,
 				jobs,
-			)
+			)[0]
 
 			for _, want := range []string{
 				"### 🚀 Terrakube Apply (Main) (`e4f5a6b`)",
@@ -1955,9 +1980,10 @@ func TestPlanStreamsIncrementalLogsAndWritesStepSummary(t *testing.T) {
 	}
 
 	queued, running, final := ghMock.commentBodies[0], ghMock.commentBodies[1], ghMock.commentBodies[2]
-	if !strings.Contains(queued, "Plan queued") ||
+	if !strings.Contains(queued, "⏳ Pending") ||
+		strings.Contains(queued, "Plan queued") ||
 		strings.Contains(queued, "Planning in progress") ||
-		!strings.Contains(running, "Planning in progress") ||
+		strings.Contains(running, "Planning in progress") ||
 		!strings.Contains(running, "🔄 Running") ||
 		!strings.Contains(running, owner) ||
 		strings.Contains(final, owner) ||
@@ -2245,7 +2271,7 @@ func TestRenderJobCommentTruncation(t *testing.T) {
 				testDashboardURL,
 				submitTestOrgID,
 				jobs,
-			)
+			)[0]
 
 			if len(rendered) > maxCommentBytes {
 				t.Fatalf("rendered length = %d, want <= %d", len(rendered), maxCommentBytes)
@@ -2297,7 +2323,7 @@ func TestRenderJobCommentTruncation(t *testing.T) {
 				testDashboardURL,
 				submitTestOrgID,
 				jobs,
-			)
+			)[0]
 
 			if len(rendered) > maxCommentBytes {
 				t.Fatalf("rendered length = %d, want <= %d", len(rendered), maxCommentBytes)
