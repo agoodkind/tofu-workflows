@@ -24,11 +24,11 @@ const (
 	queueTestExternalHCL      = "external/module/main.tf"
 	queueTestServicesHCL      = "opentofu/qa/ndppd.tf"
 	queueTestUnrelatedHCL     = "opentofu/modules/unrelated/main.tf"
-	queueTestSharedFile       = "opentofu/modules/shared/config"
-	queueTestLocalFile        = "opentofu/qa/input"
+	queueTestSharedFile       = "opentofu/modules/shared/config.tf"
+	queueTestLocalFile        = "opentofu/qa/input.tf"
 	queueTestServiceFile      = "opentofu/modules/docker-guest/files/ndppd.service"
 	queueTestTemplateFile     = "opentofu/modules/docker-guest/files/ndppd.conf.tftpl"
-	queueTestExternalFile     = "external/module/config"
+	queueTestExternalFile     = "external/module/config.tf"
 	queueTestPromotionRefSpec = "refs/heads/main:refs/heads/terrakube/tack-qa"
 	queueTestMainRefSpec      = "refs/heads/main:refs/heads/main"
 )
@@ -134,9 +134,9 @@ func TestGitPromotionClaimsReviewedCommitsInOrder(t *testing.T) {
 	push(queueTestPromotionRefSpec)
 	write(queueTestUnrelatedHCL, "")
 	commit()
-	write(queueTestSharedFile, "first")
+	write(queueTestSharedFile, "# first\n")
 	first := commit()
-	write(queueTestLocalFile, "second")
+	write(queueTestLocalFile, "# second\n")
 	second := commit()
 	write(queueTestServiceFile, "service")
 	service := commit()
@@ -147,7 +147,7 @@ func TestGitPromotionClaimsReviewedCommitsInOrder(t *testing.T) {
 	}
 
 	removed := commit()
-	write(queueTestExternalFile, "new")
+	write(queueTestExternalFile, "# new\n")
 	external := commit()
 	push(queueTestMainRefSpec)
 	write(registryPath, "this unreviewed worktree content must not become deployment input")
@@ -444,5 +444,162 @@ func TestAffectedFilesetGlobMatching(t *testing.T) {
 				}
 			},
 		)
+	}
+}
+
+func TestAffectedNonOpenTofuFiles(t *testing.T) {
+	local := t.TempDir()
+	repo, err := git.PlainInitWithOptions(
+		local,
+		&git.PlainInitOptions{
+			InitOptions: git.InitOptions{
+				DefaultBranch: plumbing.NewBranchReferenceName("main"),
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	worktree, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	write := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(local, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	commit := func() string {
+		t.Helper()
+		if err := worktree.AddWithOptions(&git.AddOptions{All: true}); err != nil {
+			t.Fatal(err)
+		}
+
+		hash, err := worktree.Commit(
+			"Update non-opentofu fixture",
+			&git.CommitOptions{
+				Author: &object.Signature{
+					Name:  "Queue Test",
+					Email: "queue@example.invalid",
+					When:  time.Unix(0, 0),
+				},
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return hash.String()
+	}
+
+	write(
+		"opentofu/app/main.tf",
+		`locals {
+  unit_format = "%s/files/%s"
+  static_file = file("${path.module}/files/static.conf")
+}
+resource "null_resource" "unit" {
+  triggers = {
+    body   = file(format(local.unit_format, path.module, each.value))
+    script = "${path.module}/scripts/refresh.sh"
+  }
+}`,
+	)
+	write(
+		"opentofu/secrets/main.tf",
+		`locals {
+  access_files = fileset("${path.module}/..", "*/**/secrets-access.yaml")
+}`,
+	)
+	base := commit()
+
+	appSource := gitSource{Directory: local, Root: "opentofu/app", allowLocalRemote: true}
+	secretsSource := gitSource{Directory: local, Root: "opentofu/secrets", allowLocalRemote: true}
+
+	steps := []struct {
+		name        string
+		path        string
+		body        string
+		wantApp     bool
+		wantSecrets bool
+	}{
+		{
+			name:        "colocated manifest selects reader only",
+			path:        "opentofu/app/secrets-access.yaml",
+			body:        "paths: [app]\n",
+			wantApp:     false,
+			wantSecrets: true,
+		},
+		{
+			name:        "unreferenced sibling manifest selects neither",
+			path:        "opentofu/app/seaweedfs-collingwood.yaml",
+			body:        "bucket: app\n",
+			wantApp:     false,
+			wantSecrets: false,
+		},
+		{
+			name:        "referenced file under files directory selects app",
+			path:        "opentofu/app/files/storage.mount",
+			body:        "[Unit]\n",
+			wantApp:     true,
+			wantSecrets: false,
+		},
+		{
+			name:        "script attribute path selects app",
+			path:        "opentofu/app/scripts/refresh.sh",
+			body:        "#!/bin/sh\n",
+			wantApp:     true,
+			wantSecrets: false,
+		},
+		{
+			name:        "tfvars file in root selects app",
+			path:        "opentofu/app/prod.auto.tfvars",
+			body:        "replicas = 4\n",
+			wantApp:     true,
+			wantSecrets: false,
+		},
+		{
+			name:        "nested child tf file does not select parent",
+			path:        "opentofu/app/nested/main.tf",
+			body:        "locals {}\n",
+			wantApp:     false,
+			wantSecrets: false,
+		},
+	}
+
+	prev := base
+
+	for _, step := range steps {
+		write(step.path, step.body)
+		next := commit()
+
+		gotApp, err := appSource.affected(t.Context(), prev, next)
+		if err != nil {
+			t.Fatalf("%s app: %v", step.name, err)
+		}
+
+		if gotApp != step.wantApp {
+			t.Fatalf("%s app affected = %v, want %v", step.name, gotApp, step.wantApp)
+		}
+
+		gotSecrets, err := secretsSource.affected(t.Context(), prev, next)
+		if err != nil {
+			t.Fatalf("%s secrets: %v", step.name, err)
+		}
+
+		if gotSecrets != step.wantSecrets {
+			t.Fatalf("%s secrets affected = %v, want %v", step.name, gotSecrets, step.wantSecrets)
+		}
+
+		prev = next
 	}
 }

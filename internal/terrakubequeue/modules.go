@@ -15,19 +15,32 @@ import (
 )
 
 const (
-	hclConfigExtension    = ".tf"
-	jsonConfigExtension   = ".tf.json"
-	jsonExtension         = ".json"
-	localModulePrefix     = "./"
-	parentModulePrefix    = "../"
-	moduleBlockType       = "module"
-	moduleLabelName       = "name"
-	moduleSourceAttribute = "source"
+	hclConfigExtension      = ".tf"
+	jsonConfigExtension     = ".tf.json"
+	tofuConfigExtension     = ".tofu"
+	tofuJSONConfigExtension = ".tofu.json"
+	tfvarsExtension         = ".tfvars"
+	tfvarsJSONExtension     = ".tfvars.json"
+	lockFilename            = ".terraform.lock.hcl"
+	jsonExtension           = ".json"
+	localModulePrefix       = "./"
+	parentModulePrefix      = "../"
+	moduleBlockType         = "module"
+	moduleLabelName         = "name"
+	moduleSourceAttribute   = "source"
 )
 
-func (g gitSource) modulePaths(ctx context.Context, rootTree *object.Tree) ([]string, error) {
+type moduleDependencies struct {
+	directories []string
+	inputs      []string
+}
+
+func (g gitSource) modulePaths(
+	ctx context.Context,
+	rootTree *object.Tree,
+) (*moduleDependencies, error) {
 	visited := map[string]bool{}
-	var inputs []string
+	var dependencies moduleDependencies
 
 	pending := []string{g.Root}
 	for len(pending) > 0 {
@@ -38,7 +51,7 @@ func (g gitSource) modulePaths(ctx context.Context, rootTree *object.Tree) ([]st
 		}
 
 		visited[dir] = true
-		inputs = append(inputs, dir)
+		dependencies.directories = append(dependencies.directories, dir)
 		if err := ctx.Err(); err != nil {
 			slog.WarnContext(ctx, "read module cancelled", "directory", dir, "err", err)
 
@@ -58,8 +71,7 @@ func (g gitSource) modulePaths(ctx context.Context, rootTree *object.Tree) ([]st
 
 		for _, entry := range tree.Entries {
 			file := entry.Name
-			if !strings.HasSuffix(file, hclConfigExtension) &&
-				!strings.HasSuffix(file, jsonConfigExtension) {
+			if !isParseableOpenTofuConfig(file) {
 				continue
 			}
 
@@ -84,10 +96,29 @@ func (g gitSource) modulePaths(ctx context.Context, rootTree *object.Tree) ([]st
 			pending = append(pending, localModules...)
 		}
 
-		inputs = append(inputs, moduleFileInputs(parsedFiles, dir, g.Root)...)
+		dependencies.inputs = append(
+			dependencies.inputs,
+			moduleFileInputs(parsedFiles, dir, g.Root)...,
+		)
 	}
 
-	return inputs, nil
+	return &dependencies, nil
+}
+
+func isParseableOpenTofuConfig(file string) bool {
+	return strings.HasSuffix(file, hclConfigExtension) ||
+		strings.HasSuffix(file, jsonConfigExtension) ||
+		strings.HasSuffix(file, tofuConfigExtension) ||
+		strings.HasSuffix(file, tofuJSONConfigExtension)
+}
+
+func isOpenTofuConfigFile(file string) bool {
+	base := path.Base(file)
+
+	return base == lockFilename ||
+		isParseableOpenTofuConfig(base) ||
+		strings.HasSuffix(base, tfvarsExtension) ||
+		strings.HasSuffix(base, tfvarsJSONExtension)
 }
 
 func resolveLocalModules(ctx context.Context, dir string, modules []string) ([]string, error) {
