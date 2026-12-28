@@ -76,7 +76,7 @@ Queue action inputs:
 
 ## Plan pull requests with the composite action
 
-The [Terrakube plan action](actions/terrakube-plan/action.yml) runs `tofu-workflows queue plan` and updates one comment per pull request. Caller jobs require `id-token: write` permission for the `terrakube-plan` OIDC audience and `pull-requests: write` permission to update the sticky plan comment. Each run claims the comment when it starts, so the caller workflow must cancel the older run for a pull request through a concurrency group.
+The [Terrakube plan action](actions/terrakube-plan/action.yml) runs `tofu-workflows queue plan` and updates the plan comment on each pull request. Caller jobs require `id-token: write` permission for the `terrakube-plan` OIDC audience and `pull-requests: write` permission to update the sticky plan comment. Each run claims the comment when it starts. Configure a concurrency group to cancel the previous run for that pull request.
 
 ```yaml
 permissions:
@@ -95,7 +95,9 @@ jobs:
       - uses: agoodkind/tofu-workflows/actions/terrakube-plan@REVIEWED_COMMIT_SHA
 ```
 
-The action reports that GitHub Actions is preparing the plan, then checks out the full pull request history and sets up the CLI. It shows **Planning in progress** only while Terrakube reports a running job. If the commit affects zero enrolled workspaces, the action reports that result in the same comment.
+The action posts a preparation message before it checks out the pull request history and sets up the CLI. The summary table shows each workspace's status, change counts, and run link. Expand a workspace below the table to review field changes or failure details. If the commit affects zero enrolled workspaces, the action reports that result in the plan comment.
+
+When the plan exceeds one comment, follow the link at the bottom to read the next part. Each rerun updates the existing comments and removes any parts the new plan no longer needs.
 
 | Input | Default | Description |
 | --- | --- | --- |

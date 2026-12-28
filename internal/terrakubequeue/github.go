@@ -31,7 +31,8 @@ var (
 	errReleaseManifestMissingSHA = errors.New(
 		"release manifest response did not include a blob SHA",
 	)
-	errMissingRefSHA = errors.New("branch reference did not include an object SHA")
+	errCommentPageLimit = errors.New("GitHub returned too many comment pages")
+	errMissingRefSHA    = errors.New("branch reference did not include an object SHA")
 )
 
 type githubClient struct {
@@ -148,6 +149,30 @@ func (client githubClient) findStickyComment(
 	prNumber int,
 	marker string,
 ) (int64, bool, error) {
+	var commentID int64
+
+	err := client.visitComments(
+		ctx,
+		prNumber,
+		func(comment *github.IssueComment) bool {
+			if !strings.HasPrefix(comment.GetBody(), marker) {
+				return true
+			}
+
+			commentID = comment.GetID()
+
+			return false
+		},
+	)
+
+	return commentID, commentID != 0, err
+}
+
+func (client githubClient) visitComments(
+	ctx context.Context,
+	prNumber int,
+	visit func(*github.IssueComment) bool,
+) error {
 	page := 1
 
 	for range githubMaxCommentPages {
@@ -164,23 +189,23 @@ func (client githubClient) findStickyComment(
 		if err != nil {
 			slog.ErrorContext(ctx, "list GitHub issue comments", "pr", prNumber, "err", err)
 
-			return 0, false, fmt.Errorf("list GitHub issue comments on PR #%d: %w", prNumber, err)
+			return fmt.Errorf("list GitHub issue comments on PR #%d: %w", prNumber, err)
 		}
 
 		for _, comment := range comments {
-			if strings.HasPrefix(comment.GetBody(), marker) {
-				return comment.GetID(), true, nil
+			if !visit(comment) {
+				return nil
 			}
 		}
 
 		if resp == nil || resp.NextPage == 0 {
-			return 0, false, nil
+			return nil
 		}
 
 		page = resp.NextPage
 	}
 
-	return 0, false, nil
+	return fmt.Errorf("list comments on PR #%d: %w", prNumber, errCommentPageLimit)
 }
 
 func (client githubClient) hasLabel(

@@ -165,7 +165,7 @@ func (service Service) finishEmptyPRPlan(
 		return nil
 	}
 
-	return comment.publish(ctx, emptyBody)
+	return comment.publish(ctx, []string{emptyBody})
 }
 
 func validatePlanRequest(request PlanRequest) (string, string, string, error) {
@@ -575,18 +575,22 @@ func (service Service) publishAndFinishPRPlans(
 		}
 	}
 
-	finalBody := renderPlanResults(
+	pages := renderPlanResults(
 		heading,
 		headSHA,
 		cfg,
 		jobs,
 		errors.Is(result, errDestructivePlanBlocked),
 	)
-	if err := writeStepSummary(ctx, service.deps.Environment, finalBody); err != nil {
+	if err := writeStepSummary(
+		ctx,
+		service.deps.Environment,
+		strings.Join(pages, "\n"),
+	); err != nil {
 		return err
 	}
 
-	if err := comment.publish(ctx, finalBody); err != nil {
+	if err := comment.publish(ctx, pages); err != nil {
 		return err
 	}
 
