@@ -1,5 +1,5 @@
 {{metadata}}
-### 📋 Terrakube Plan (`{{commit}}`)
+### 🔍 Terrakube Plan (PR) (`{{commit}}`)
 
 {{status}}
 

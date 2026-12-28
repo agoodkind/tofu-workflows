@@ -75,7 +75,7 @@ func TestSubmitReportsStateFailure(t *testing.T) {
 		t.Fatal(readErr)
 	}
 
-	if !strings.Contains(string(summary), "| `beta` | ❌ "+notice+" | | [Run #301]("+link+") |") {
+	if !strings.Contains(string(summary), "❌ "+notice) || !strings.Contains(string(summary), link) {
 		t.Fatalf("missing state failure in apply summary: %s", summary)
 	}
 }

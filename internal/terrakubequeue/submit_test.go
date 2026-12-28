@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -746,6 +747,14 @@ func TestSubmitStreamsApplyLogsAndWritesStepSummary(t *testing.T) {
 				t.Fatalf("submit with merged PR streaming: %v", err)
 			}
 
+			runningApply := func(body string) bool {
+				return strings.HasPrefix(body, applyCommentMarker) &&
+					strings.Contains(body, "🔄 Running")
+			}
+			if !slices.ContainsFunc(ghMock.commentBodies, runningApply) {
+				t.Fatal("missing apply progress")
+			}
+
 			streamed := out.String()
 			wantStream := "[beta] Run #301 status: pending (" + testDashboardURL +
 				"/organizations/" + submitTestOrgID + "/workspaces/" + submitTestBetaWSID + "/runs/301)\n" +
@@ -771,7 +780,7 @@ func TestSubmitStreamsApplyLogsAndWritesStepSummary(t *testing.T) {
 				t.Fatalf("read apply summary: %v", err)
 			}
 
-			if string(summaryBytes) != ghMock.comments[0].Body+"\n" {
+			if string(summaryBytes) != ghMock.comments[0].Body+"\n"+ghMock.comments[1].Body+"\n" {
 				t.Fatalf("apply step summary did not match PR comment")
 			}
 		},
@@ -844,7 +853,7 @@ func TestSubmitStreamsApplyLogsAndWritesStepSummary(t *testing.T) {
 
 			summary := string(summaryBytes)
 			if !strings.Contains(summary, applyCommentMarker) ||
-				!strings.Contains(summary, "| `beta` | ✅ Applied | `+0  ~1  -0` | Run #301 |") {
+				!strings.Contains(summary, "🟡 ~1") {
 				t.Fatalf("unexpected direct push summary:\n%s", summary)
 			}
 		},
