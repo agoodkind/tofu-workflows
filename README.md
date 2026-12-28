@@ -164,7 +164,7 @@ Release action inputs:
 
 ## Workspace commands
 
-`tofu-workflows workspace validate` scans a root directory for subdirectories containing top-level `provider` blocks, downloads and SHA-256 verifies any configured GitHub provider releases into a temporary filesystem mirror, runs `tofu init -backend=false -input=false -no-color` and `tofu validate -no-color`, and removes `.terraform` and `.terraform.lock.hcl` after each workspace finishes.
+`tofu-workflows workspace validate` scans a root directory for subdirectories containing top-level `provider` blocks, downloads and SHA-256 verifies any configured GitHub provider releases into a temporary filesystem mirror, runs `tofu init -backend=false -input=false -no-color` and `tofu validate -no-color`, and removes `.terraform` after each workspace finishes. After success or failure, validation restores the original `.terraform.lock.hcl` or removes the generated file if the workspace started without one. Validation rejects lock entries for exact provider sources that use a configured mirror because each mirror supplies only the latest release.
 
 The command reads flags and environment variables for discovery and mirror setup.
 

@@ -447,6 +447,44 @@ func TestRun(t *testing.T) {
 	defer srv.Close()
 
 	t.Run(
+		"rejects a lock only for the exact mirror source",
+		func(t *testing.T) {
+			root := t.TempDir()
+			workspace := filepath.Join(root, "app")
+			writeTestFile(t, filepath.Join(workspace, "providers.tf"), `provider "opadmin" {}`)
+			lock := filepath.Join(workspace, workspaceLockFilename)
+			opts := Options{
+				Directory:       root,
+				ProviderMirrors: []ProviderMirror{mirror},
+				APIBaseURL:      srv.URL,
+				GOOS:            "linux",
+				GOARCH:          "amd64",
+				HTTPClient:      srv.Client(),
+				TofuBinary:      writeFakeTofuScript(t, filepath.Join(root, "calls.log"), false),
+			}
+
+			writeTestFile(
+				t,
+				lock,
+				`provider "registry.opentofu.org/other/opadmin" { version = "1.0.0" }`,
+			)
+			if err := Run(t.Context(), opts); err != nil {
+				t.Fatalf("unrelated provider lock: %v", err)
+			}
+
+			writeTestFile(
+				t,
+				lock,
+				`provider "registry.opentofu.org/agoodkind/opadmin" { version = "1.0.0" }`,
+			)
+			err := Run(t.Context(), opts)
+			if !errors.Is(err, errLockedMirror) || !strings.Contains(err.Error(), mirror.Source) {
+				t.Fatalf("expected a lock error for %s, got %v", mirror.Source, err)
+			}
+		},
+	)
+
+	t.Run(
 		"runs init and validate with mirror config and cleans up on success",
 		func(t *testing.T) {
 			workspaceRoot := t.TempDir()
@@ -538,6 +576,43 @@ func TestRun(t *testing.T) {
 	)
 }
 
+func TestRunRestoresDependencyLockFile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail bool
+	}{
+		{"success", false},
+		{"validation failure", true},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				root := t.TempDir()
+				workspace := filepath.Join(root, "app")
+				writeTestFile(t, filepath.Join(workspace, "providers.tf"), `provider "opadmin" {}`)
+				lock := filepath.Join(workspace, workspaceLockFilename)
+				const original = "# original dependency selection\n"
+				writeTestFile(t, lock, original)
+
+				fakeTofu := writeFakeTofuScript(t, filepath.Join(root, "calls.log"), tc.fail)
+				err := Run(t.Context(), Options{Directory: root, TofuBinary: fakeTofu})
+				if (err != nil) != tc.fail {
+					t.Fatalf("validate workspace: %v, want failure = %v", err, tc.fail)
+				}
+
+				got, err := os.ReadFile(lock)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if string(got) != original {
+					t.Fatalf("dependency lock file = %q, want %q", got, original)
+				}
+			},
+		)
+	}
+}
+
 func writeFakeTofuScript(t *testing.T, recordFile string, failValidate bool) string {
 	t.Helper()
 
@@ -547,36 +622,14 @@ func writeFakeTofuScript(t *testing.T, recordFile string, failValidate bool) str
 		failLine = "1"
 	}
 
-	script := `#!/bin/sh
-set -eu
-echo "$*" >> "` + recordFile + `"
-if [ -z "${TF_CLI_CONFIG_FILE:-}" ] || [ ! -f "$TF_CLI_CONFIG_FILE" ]; then
-  echo "missing TF_CLI_CONFIG_FILE" >&2
-  exit 2
-fi
-chdir=""
-subcmd=""
-for arg in "$@"; do
-  case "$arg" in
-    -chdir=*) chdir="${arg#-chdir=}" ;;
-    init|validate) subcmd="$arg" ;;
-  esac
-done
-if [ "$subcmd" = "init" ]; then
-  mkdir -p "$chdir/.terraform"
-  touch "$chdir/.terraform.lock.hcl"
-  if grep -q "filesystem_mirror" "$TF_CLI_CONFIG_FILE"; then
-    mirror_dir=$(sed -n 's/.*path *= *"\([^"]*\)".*/\1/p' "$TF_CLI_CONFIG_FILE")
-    if [ -f "$mirror_dir/registry.opentofu.org/agoodkind/opadmin/terraform-provider-opadmin_1.0.0_linux_amd64.zip" ]; then
-      echo "MIRROR_OK" >> "` + recordFile + `"
-    fi
-  fi
-fi
-if [ "$subcmd" = "validate" ] && [ "` + failLine + `" = "1" ]; then
-  exit 1
-fi
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+	t.Setenv("RECORD_FILE", recordFile)
+	t.Setenv("FAIL_VALIDATE", failLine)
+	script, err := os.ReadFile("testdata/fake-tofu.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(scriptPath, script, 0o700); err != nil {
 		t.Fatal(err)
 	}
 

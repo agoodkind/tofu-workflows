@@ -1,6 +1,7 @@
 package tofuvalidate
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,9 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclparse"
 )
 
 const (
@@ -29,7 +33,12 @@ const (
 	pluginCacheDirPerm    = 0o700
 )
 
-var errMissingDirectory = errors.New("workspace directory is required")
+var (
+	errMissingDirectory = errors.New("workspace directory is required")
+	errLockedMirror     = errors.New(
+		"remove the mirrored provider from the lock file to use its latest release",
+	)
+)
 
 // Options configures workspace discovery, provider mirroring, and OpenTofu
 // validation execution.
@@ -53,9 +62,10 @@ type Options struct {
 // optional GitHub provider mirrors, and runs tofu init and tofu validate on
 // each workspace.
 //
-// Relative Directories resolve against GITHUB_WORKSPACE when set. Temporary
-// .terraform directories and lockfiles created during init are removed after
-// each workspace validates.
+// Run resolves relative directories against GITHUB_WORKSPACE when set.
+// Run rejects lock entries for providers that use the latest GitHub release.
+// Run removes temporary .terraform directories and restores each workspace's
+// original dependency lock file even when initialization or validation fails.
 //
 // Example: validate workspaces under a directory with an explicit tofu binary.
 //
@@ -143,6 +153,7 @@ func Run(ctx context.Context, opts Options) error {
 			ctx,
 			tofuBinary,
 			workspace,
+			opts.ProviderMirrors,
 			childEnv,
 			stdout,
 			stderr,
@@ -270,12 +281,86 @@ func validateWorkspace(
 	ctx context.Context,
 	tofuBinary string,
 	workspaceDir string,
+	mirrors []ProviderMirror,
 	childEnv []string,
 	stdout io.Writer,
 	stderr io.Writer,
 ) error {
-	defer cleanupWorkspaceArtifacts(workspaceDir)
+	root, err := os.OpenRoot(workspaceDir)
+	if err != nil {
+		slog.ErrorContext(ctx, "open workspace", "dir", workspaceDir, "err", err)
 
+		return fmt.Errorf("open workspace %s: %w", workspaceDir, err)
+	}
+
+	defer func() { _ = root.Close() }()
+
+	lock, err := root.ReadFile(workspaceLockFilename)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.ErrorContext(ctx, "read dependency lock file", "dir", workspaceDir, "err", err)
+
+		return fmt.Errorf("read dependency lock file in %s: %w", workspaceDir, err)
+	}
+
+	if err := checkProviderLocks(lock, mirrors); err != nil {
+		slog.ErrorContext(ctx, "check provider locks", "dir", workspaceDir, "err", err)
+
+		return fmt.Errorf("check provider locks in %s: %w", workspaceDir, err)
+	}
+
+	result := runValidation(ctx, tofuBinary, workspaceDir, childEnv, stdout, stderr)
+	cleanupErr := errors.Join(restoreLockFile(root, lock), root.RemoveAll(workspaceDotDir))
+	if cleanupErr != nil {
+		slog.ErrorContext(ctx, "clean up workspace", "dir", workspaceDir, "err", cleanupErr)
+
+		return errors.Join(result, fmt.Errorf("clean up %s: %w", workspaceDir, cleanupErr))
+	}
+
+	return result
+}
+
+func checkProviderLocks(lock []byte, mirrors []ProviderMirror) error {
+	if len(lock) == 0 || len(mirrors) == 0 {
+		return nil
+	}
+
+	file, diagnostics := hclparse.NewParser().ParseHCL(lock, workspaceLockFilename)
+	if diagnostics.HasErrors() {
+		slog.Error("parse dependency lock file", "err", diagnostics)
+
+		return fmt.Errorf("parse dependency lock file: %w", diagnostics)
+	}
+
+	content, _, diagnostics := file.Body.PartialContent(&hcl.BodySchema{
+		Blocks: []hcl.BlockHeaderSchema{{Type: providerBlock, LabelNames: []string{"source"}}},
+	})
+	if diagnostics.HasErrors() {
+		slog.Error("read provider lock entries", "err", diagnostics)
+
+		return fmt.Errorf("read provider lock entries: %w", diagnostics)
+	}
+
+	for _, block := range content.Blocks {
+		for _, mirror := range mirrors {
+			if block.Labels[0] == mirror.Source {
+				slog.Error("locked mirror", "source", mirror.Source, "err", errLockedMirror)
+
+				return fmt.Errorf("%w: %s", errLockedMirror, mirror.Source)
+			}
+		}
+	}
+
+	return nil
+}
+
+func runValidation(
+	ctx context.Context,
+	tofuBinary string,
+	workspaceDir string,
+	childEnv []string,
+	stdout io.Writer,
+	stderr io.Writer,
+) error {
 	if err := runTofu(
 		ctx,
 		tofuBinary,
@@ -336,8 +421,28 @@ func runTofu(
 	return nil
 }
 
-func cleanupWorkspaceArtifacts(workspaceDir string) {
-	slog.Debug("cleaning workspace artifacts", "dir", workspaceDir)
-	_ = os.RemoveAll(filepath.Join(workspaceDir, workspaceDotDir))
-	_ = os.Remove(filepath.Join(workspaceDir, workspaceLockFilename))
+func restoreLockFile(root *os.Root, lock []byte) error {
+	if lock == nil {
+		err := root.Remove(workspaceLockFilename)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Error("remove generated dependency lock file", "dir", root.Name(), "err", err)
+
+			return fmt.Errorf("remove generated dependency lock file: %w", err)
+		}
+
+		return nil
+	}
+
+	current, err := root.ReadFile(workspaceLockFilename)
+	if err == nil && bytes.Equal(current, lock) {
+		return nil
+	}
+
+	if err := root.WriteFile(workspaceLockFilename, lock, 0o600); err != nil {
+		slog.Error("restore dependency lock file", "dir", root.Name(), "err", err)
+
+		return fmt.Errorf("restore dependency lock file: %w", err)
+	}
+
+	return nil
 }
