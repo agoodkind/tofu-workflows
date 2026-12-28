@@ -186,6 +186,8 @@ The command reads `GH_TOKEN` before `GITHUB_TOKEN` when authenticating GitHub re
 
 For each commit on main, `queue submit` compares its enrollment file with its first parent's file. Enabling a workspace starts an apply even when the workspace files did not change. For other workspaces, the queue checks the roots and shared inputs from that commit. Current main supplies the API settings and must still enable the same workspace ID at the same root.
 
+Within a workspace or local module directory, edits to OpenTofu files (`.tf`, `.tf.json`, `.tofu`, `.tofu.json`, `.tfvars`, `.tfvars.json`, and `.terraform.lock.hcl`) always select that workspace. Non-OpenTofu files select a workspace only when its configuration references them through file functions, rooted path expressions, `shared_inputs`, or an unresolved dynamic file path inside that module.
+
 The `queue` command exposes five verb subcommands for GitHub Actions workflows and local tooling.
 
 Available queue commands:

@@ -241,7 +241,32 @@ func TestModuleFileInputs(t *testing.T) {
   files  = fileset(local.first, "*.json")
 }`,
 			},
-			want: nil,
+			want: []string{tokensDir},
+		},
+		{
+			name: "dynamic format path under files resolves to files prefix",
+			dir:  qaDir,
+			root: qaDir,
+			files: map[string]string{
+				"storage.tf": `locals {
+  storage_unit_file_format = "%s/files/%s"
+}
+resource "pveguest_file" "unit" {
+  content = file(format(local.storage_unit_file_format, path.module, each.value))
+}`,
+			},
+			want: []string{"opentofu/qa/files"},
+		},
+		{
+			name: "opaque dynamic file call falls back to module directory",
+			dir:  qaDir,
+			root: qaDir,
+			files: map[string]string{
+				"storage.tf": `resource "pveguest_file" "unit" {
+  content = file(each.value.source_file)
+}`,
+			},
+			want: []string{qaDir},
 		},
 		{
 			name: "json module file falls back to repository root",
