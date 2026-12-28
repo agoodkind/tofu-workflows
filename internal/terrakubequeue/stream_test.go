@@ -6,9 +6,35 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 )
+
+func TestStreamQueueWait(t *testing.T) {
+	var out bytes.Buffer
+	stream := newJobStreamer(&out)
+	jobs := []trackedJob{
+		{status: reconcile.StatusPending},
+		{status: reconcile.StatusQueue},
+		{status: reconcile.StatusRunning},
+		{status: reconcile.StatusCompleted},
+	}
+
+	stream.reportWaiting(jobs, 59*time.Second)
+	stream.reportWaiting(jobs, time.Minute)
+	stream.reportWaiting(jobs, 75*time.Second)
+	jobs[0].status = reconcile.StatusRunning
+	stream.reportWaiting(jobs, 2*time.Minute)
+	jobs[1].status = reconcile.StatusRunning
+	stream.reportWaiting(jobs, 3*time.Minute)
+
+	const want = "Waiting 1m for Terrakube to start 2 workspaces.\n" +
+		"Waiting 2m for Terrakube to start 1 workspace.\n"
+	if out.String() != want {
+		t.Fatalf("queue updates: got %q, want %q", out.String(), want)
+	}
+}
 
 func TestStreamSkipsPendingStepUntilRunning(t *testing.T) {
 	largePlanBuffer := strings.Repeat("plan resource line\n", 14000)

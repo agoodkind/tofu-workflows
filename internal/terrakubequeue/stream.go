@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 )
@@ -19,6 +20,7 @@ const (
 	streamNewline        = "\n"
 	streamStatusFormat   = "[%s] Run #%s status: %s"
 	streamStatusURLTrail = " (%s)"
+	streamWaitFormat     = "Waiting %dm for Terrakube to start %d %s.\n"
 	streamStepHeaderFmt  = "==> [%s] Run #%s - %s\n"
 )
 
@@ -26,6 +28,7 @@ type jobStreamer struct {
 	writer     io.Writer
 	offsets    map[string]int
 	lastHeader string
+	lastMinute int
 	steps      map[string][]jobStep
 	finished   map[string]string
 }
@@ -57,6 +60,33 @@ func (streamer *jobStreamer) announceJobs(orgID, dashboardURL string, jobs []tra
 
 		streamer.write(line + streamNewline)
 	}
+}
+
+func (streamer *jobStreamer) reportWaiting(jobs []trackedJob, elapsed time.Duration) {
+	minutes := int(elapsed / time.Minute)
+	if streamer.writer == nil || minutes <= streamer.lastMinute {
+		return
+	}
+
+	streamer.lastMinute = minutes
+	waiting := 0
+
+	for _, job := range jobs {
+		if job.status == reconcile.StatusPending || job.status == reconcile.StatusQueue {
+			waiting++
+		}
+	}
+
+	if waiting == 0 {
+		return
+	}
+
+	label := "workspaces"
+	if waiting == 1 {
+		label = "workspace"
+	}
+
+	streamer.write(fmt.Sprintf(streamWaitFormat, minutes, waiting, label))
 }
 
 func (streamer *jobStreamer) flushInitialJobs(

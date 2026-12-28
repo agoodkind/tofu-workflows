@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 	git "github.com/go-git/go-git/v5"
@@ -611,6 +612,7 @@ func (service Service) pollTrackedJobs(
 	polling jobPolling,
 ) error {
 	streamer := newJobStreamer(service.deps.Output)
+	started := time.Now()
 	streamer.announceJobs(baseClient.Organization, dashboardURL, jobs)
 	streamer.flushInitialJobs(ctx, baseClient, jobs)
 
@@ -647,6 +649,8 @@ func (service Service) pollTrackedJobs(
 		if err := service.pollActiveJobsOnce(ctx, baseClient, jobs, streamer); err != nil {
 			return err
 		}
+
+		streamer.reportWaiting(jobs, time.Since(started))
 	}
 }
 
