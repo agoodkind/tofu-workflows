@@ -1671,6 +1671,7 @@ func TestRenderJobCommentFormattingAndCounts(t *testing.T) {
 				planConfig{dashboardURL: testDashboardURL, organization: submitTestOrgID},
 				jobs,
 				true,
+				nil,
 			)[0]
 
 			for _, want := range []string{

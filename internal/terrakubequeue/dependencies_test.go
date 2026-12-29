@@ -37,21 +37,23 @@ type depFakeJob struct {
 }
 
 type depFakeServer struct {
-	mu           sync.Mutex
-	jobs         []*depFakeJob
-	nextID       int
-	activeRuns   []string
-	statuses     []recordedCommitStatus
-	pendingSHAs  map[string]bool
-	submitOrder  []string
-	submitStatus reconcile.Status
+	mu               sync.Mutex
+	jobs             []*depFakeJob
+	nextID           int
+	activeRuns       []string
+	statuses         []recordedCommitStatus
+	pendingSHAs      map[string]bool
+	submitOrder      []string
+	submitStatus     reconcile.Status
+	submitStatusByWS map[string]reconcile.Status
 }
 
 func newDepFakeServer() *depFakeServer {
 	return &depFakeServer{
-		nextID:       100,
-		pendingSHAs:  map[string]bool{},
-		submitStatus: reconcile.StatusCompleted,
+		nextID:           100,
+		pendingSHAs:      map[string]bool{},
+		submitStatus:     reconcile.StatusCompleted,
+		submitStatusByWS: map[string]reconcile.Status{},
 	}
 }
 
@@ -143,11 +145,16 @@ func (s *depFakeServer) handler() http.Handler {
 			s.nextID++
 			id := fmt.Sprintf("%d", s.nextID)
 			wsID := payload.Data.Relationships.Workspace.Data.ID
+			status := s.submitStatus
+			if override, ok := s.submitStatusByWS[wsID]; ok {
+				status = override
+			}
+
 			job := &depFakeJob{
 				id:          id,
 				workspaceID: wsID,
 				commitID:    payload.Data.Attributes.Commit,
-				status:      s.submitStatus,
+				status:      status,
 			}
 			s.jobs = append(s.jobs, job)
 			s.submitOrder = append(s.submitOrder, wsID+":"+job.commitID)

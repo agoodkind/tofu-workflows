@@ -417,56 +417,19 @@ func (service Service) submitStep(
 		return err
 	}
 
-	waves := topologicalWaves(selected)
-	enforceSameWorkspace := commentPR || service.deps.Wait != nil
-	var allJobs []trackedJob
+	if err := service.runCommitDAG(
+		ctx,
+		cfg,
+		selected,
+		verified,
+		gate,
+		statusReporter,
+		step.head,
+		commentPR,
+	); err != nil {
+		_ = statusReporter.update(ctx, step.head, commitStatusFailure, err.Error())
 
-	for _, wave := range waves {
-		if err := service.waitForWavePrerequisites(
-			ctx,
-			gate,
-			step.head,
-			wave,
-			enforceSameWorkspace,
-		); err != nil {
-			_ = statusReporter.update(ctx, step.head, commitStatusFailure, err.Error())
-
-			return err
-		}
-
-		if err := statusReporter.update(
-			ctx,
-			step.head,
-			commitStatusPending,
-			statusRunningText,
-		); err != nil {
-			return err
-		}
-
-		for _, entry := range wave {
-			job, err := service.submitWorkspaceCommit(ctx, cfg, entry, verified, step.head)
-			if err != nil {
-				_ = statusReporter.update(ctx, step.head, commitStatusFailure, err.Error())
-
-				return err
-			}
-
-			allJobs = append(allJobs, job)
-		}
-
-		if commentPR {
-			if err := service.commentApplyStep(ctx, cfg, step.head, allJobs); err != nil {
-				_ = statusReporter.update(ctx, step.head, commitStatusFailure, err.Error())
-
-				return err
-			}
-		} else if len(waves) > 1 {
-			if err := service.waitWaveJobs(ctx, cfg, allJobs); err != nil {
-				_ = statusReporter.update(ctx, step.head, commitStatusFailure, err.Error())
-
-				return err
-			}
-		}
+		return err
 	}
 
 	return statusReporter.update(ctx, step.head, commitStatusSuccess, statusSucceededText)
@@ -485,28 +448,6 @@ func attachAuthorizedDependencies(selected []Target, authorized []Target) []Targ
 	}
 
 	return enriched
-}
-
-func (service Service) waitWaveJobs(
-	ctx context.Context,
-	cfg submitConfig,
-	jobs []trackedJob,
-) error {
-	baseClient := service.submitAPIClient(cfg, "")
-	polling := jobPolling{
-		wait: service.deps.Wait,
-	}
-	if err := service.pollTrackedJobs(
-		ctx,
-		baseClient,
-		cfg.dashboardURL,
-		jobs,
-		polling,
-	); err != nil {
-		return err
-	}
-
-	return failedJobsError(ctx, jobs)
 }
 
 func (service Service) submitWorkspaceCommit(
@@ -754,93 +695,6 @@ func (target *applyPRCommentTarget) publish(
 	stage.id = commentID
 
 	return nil
-}
-
-func (service Service) commentApplyStep(
-	ctx context.Context,
-	cfg submitConfig,
-	headSHA string,
-	jobs []trackedJob,
-) error {
-	prTarget, err := service.prepareApplyPRComment(ctx, cfg, headSHA)
-	if err != nil {
-		return err
-	}
-
-	baseClient := apiClient{
-		BaseURL:      cfg.baseURL,
-		Organization: cfg.organization,
-		Template:     cfg.template,
-		Audience:     deploymentAudience,
-		Token:        service.deps.Token,
-		Client:       service.deps.HTTPClient,
-	}
-
-	plans, applies := slices.Clone(jobs), slices.Clone(jobs)
-	for i := range jobs {
-		plans[i].status = reconcile.StatusPending
-		applies[i].status = reconcile.StatusPending
-	}
-
-	var mainPages, applyPages []string
-	publish := func(final bool) error {
-		prTarget.mainPlan.series.deferCleanup = !final
-		prTarget.apply.series.deferCleanup = !final
-
-		mainPages = renderJobComment(
-			mainPlanMarker,
-			mainPlanHeading,
-			runKindPlan,
-			headSHA,
-			cfg.dashboardURL,
-			cfg.organization,
-			plans,
-		)
-		applyPages = renderJobComment(
-			applyCommentMarker,
-			applyCommentHeading,
-			runKindApply,
-			headSHA,
-			cfg.dashboardURL,
-			cfg.organization,
-			applies,
-		)
-		if err := prTarget.publish(ctx, &prTarget.mainPlan, mainPlanMarker, mainPages); err != nil {
-			return err
-		}
-
-		return prTarget.publish(ctx, &prTarget.apply, applyCommentMarker, applyPages)
-	}
-	polling := jobPolling{
-		wait:     service.deps.Wait,
-		plans:    plans,
-		applies:  applies,
-		progress: func() error { return publish(false) },
-	}
-	if err := service.pollTrackedJobs(
-		ctx,
-		baseClient,
-		cfg.dashboardURL,
-		jobs,
-		polling,
-	); err != nil {
-		return err
-	}
-
-	service.annotateStateFailures(cfg, jobs)
-	publishErr := publish(true)
-	summary := strings.Join(mainPages, "\n") + "\n" + strings.Join(applyPages, "\n")
-	summaryErr := writeStepSummary(ctx, service.deps.Environment, summary)
-
-	if publishErr != nil {
-		return publishErr
-	}
-
-	if summaryErr != nil {
-		return summaryErr
-	}
-
-	return failedJobsError(ctx, jobs)
 }
 
 func firstParentSteps(

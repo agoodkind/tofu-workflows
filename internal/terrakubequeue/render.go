@@ -99,6 +99,8 @@ type trackedJob struct {
 	counts        resourceCounts
 	output        string
 	stateFailure  string
+	supersededBy  string
+	blockedReason string
 	skipped       bool
 }
 
@@ -406,7 +408,32 @@ func planWarning(jobs []trackedJob) string {
 	)
 }
 
+func coupledDestroyWarning(pairs []coupledDestroyPair) string {
+	labels := make([]string, 0, len(pairs))
+	for _, pair := range pairs {
+		labels = append(labels, fmt.Sprintf("`%s` depends on `%s`", pair.downstream, pair.upstream))
+	}
+
+	return fmt.Sprintf(
+		"> ⛔ **This plan destroys resources in both upstream and downstream workspaces!**  \n"+
+			"> Static `depends_on` ordering applies upstream workspaces before downstream workspaces, "+
+			"which can revoke permissions or infrastructure needed during downstream teardown. "+
+			"Split teardown into separate pull requests (destroy downstream first, then upstream): %s.\n\n",
+		strings.Join(labels, ", "),
+	)
+}
+
 func stageChanges(job trackedJob, kind runKind) string {
+	if job.supersededBy != "" {
+		return "⏭️ Skipped (superseded by " + html.EscapeString(
+			shortCommitSHA(job.supersededBy),
+		) + ")"
+	}
+
+	if job.blockedReason != "" {
+		return "⛔ Blocked: " + html.EscapeString(job.blockedReason)
+	}
+
 	if job.skipped {
 		return "⏭️ Skipped"
 	}
@@ -449,9 +476,14 @@ func renderPlanResults(
 	cfg planConfig,
 	jobs []trackedJob,
 	blocked bool,
+	coupledPairs []coupledDestroyPair,
 ) []string {
 	header := commentHeading(heading, headSHA)
 	first := planCommentMarker + "\n" + header
+	if len(coupledPairs) > 0 {
+		first += coupledDestroyWarning(coupledPairs)
+	}
+
 	if blocked {
 		first += planWarning(jobs)
 	}
@@ -478,10 +510,13 @@ func renderJobComment(
 }
 
 func workspaceRow(job trackedJob, kind runKind, dashboardURL, orgID string) string {
-	label := "#" + html.EscapeString(job.jobID)
-	link := "<code>" + label + "</code>"
-	if url := formatRunURL(dashboardURL, orgID, job.workspaceID, job.jobID); url != "" {
-		link = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(url), label)
+	link := "-"
+	if job.jobID != "" {
+		label := "#" + html.EscapeString(job.jobID)
+		link = "<code>" + label + "</code>"
+		if url := formatRunURL(dashboardURL, orgID, job.workspaceID, job.jobID); url != "" {
+			link = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(url), label)
+		}
 	}
 
 	return fmt.Sprintf(
@@ -493,7 +528,8 @@ func workspaceRow(job trackedJob, kind runKind, dashboardURL, orgID string) stri
 }
 
 func workspaceOutput(job trackedJob, kind runKind) (string, string) {
-	if isActiveStatus(job.status) || job.skipped || job.status == reconcile.StatusNoChanges {
+	if isActiveStatus(job.status) || job.skipped || job.supersededBy != "" ||
+		job.blockedReason != "" || job.status == reconcile.StatusNoChanges {
 		return "", ""
 	}
 

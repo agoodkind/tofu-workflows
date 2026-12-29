@@ -20,7 +20,8 @@ func (polling jobPolling) refresh(
 	}
 
 	for index, job := range jobs {
-		if job.status == reconcile.StatusPending || job.status == reconcile.StatusQueue {
+		if job.jobID == "" || job.status == reconcile.StatusPending ||
+			job.status == reconcile.StatusQueue {
 			continue
 		}
 
