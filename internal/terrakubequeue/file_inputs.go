@@ -568,6 +568,10 @@ func (a *filesetAnalysis) filesetBaseForExpr(expr hclsyntax.Expression) (string,
 		if resolved, exists := a.resolvedFilesets[typed]; exists {
 			return resolved.base, true
 		}
+
+		if len(typed.Args) == singleTraversalLength && isFilesetCollectionWrapper(typed.Name) {
+			return a.filesetBaseForExpr(typed.Args[0])
+		}
 	}
 
 	if localName, ok := localTraversalName(expr); ok {
@@ -577,6 +581,13 @@ func (a *filesetAnalysis) filesetBaseForExpr(expr hclsyntax.Expression) (string,
 	}
 
 	return "", false
+}
+
+func isFilesetCollectionWrapper(name string) bool {
+	return slices.Contains(
+		[]string{"compact", "distinct", "reverse", "sort", "tolist", "toset"},
+		name,
+	)
 }
 
 func enclosingFirstArgCall(stack []hclsyntax.Node) (*hclsyntax.FunctionCallExpr, bool) {
