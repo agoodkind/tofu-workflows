@@ -101,9 +101,10 @@ func validHTTPURL(raw string) bool {
 }
 
 type registry struct {
-	Version   int              `json:"version"`
-	Terrakube *TerrakubeConfig `json:"terrakube,omitempty"`
-	Apps      []application    `json:"apps"`
+	Version         int              `json:"version"`
+	Terrakube       *TerrakubeConfig `json:"terrakube,omitempty"`
+	DependencyRules []dependencyRule `json:"dependency_rules,omitempty"`
+	Apps            []application    `json:"apps"`
 }
 
 type enrollment struct {
@@ -285,6 +286,10 @@ func (catalog registry) parseTargets(requireDependsOn bool) ([]Target, error) {
 	}
 
 	if !validDependencyGraph(result) {
+		return nil, errRegistry
+	}
+
+	if !validDependencyRules(catalog.DependencyRules, result) {
 		return nil, errRegistry
 	}
 
@@ -495,6 +500,14 @@ func readEnrollmentFromCommitWithPolicy(
 				commit.Hash,
 				err,
 			)
+		}
+	}
+
+	if requireDependsOn && len(catalog.DependencyRules) > 0 {
+		source := gitTreeRuleSource{rootTree: tree}
+		targets, err = resolveDependencyRules(ctx, source, targets, catalog.DependencyRules)
+		if err != nil {
+			return enrollment{}, err
 		}
 	}
 
