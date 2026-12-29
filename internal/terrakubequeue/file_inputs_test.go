@@ -120,6 +120,27 @@ func TestModuleFileInputs(t *testing.T) {
 			want: []string{"opentofu/*/**/cloudflare-token.json"},
 		},
 		{
+			name: "sort and tolist around fileset local do not emit base prefix",
+			dir:  tokensDir,
+			root: tokensDir,
+			files: map[string]string{
+				"tokens.tf": `locals {
+  access_root_relative = "../.."
+  access_manifest_glob = "*/**/seaweedfs-collingwood.yaml"
+  path_join_format     = "%s/%s"
+}`,
+				"wiring.tf": `locals {
+  access_root  = format(local.path_join_format, path.module, local.access_root_relative)
+  access_files = fileset(local.access_root, local.access_manifest_glob)
+  access_manifests = [
+    for rel_path in sort(tolist(local.access_files)) :
+    yamldecode(file(format(local.path_join_format, local.access_root, rel_path)))
+  ]
+}`,
+			},
+			want: []string{"opentofu/*/**/seaweedfs-collingwood.yaml"},
+		},
+		{
 			name: "fileset root also used for static extra file emits both without bare base",
 			dir:  tokensDir,
 			root: tokensDir,
