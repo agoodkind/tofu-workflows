@@ -572,7 +572,29 @@ func (runner *dagRunner) finish(ctx context.Context) error {
 func (runner *dagRunner) collectOutcomeError(ctx context.Context, jobs []trackedJob) error {
 	var errs []error
 
-	if runErr := failedJobsError(ctx, jobs); runErr != nil {
+	var failedWorkspaces []retryWorkspace
+
+	for _, job := range jobs {
+		if isFailureStatus(job.status) {
+			failedWorkspaces = append(
+				failedWorkspaces,
+				retryWorkspace{
+					name: job.workspaceName,
+					id:   job.workspaceID,
+				},
+			)
+		}
+	}
+
+	if len(failedWorkspaces) > 0 {
+		runner.streamer.announceRetryWorkspaces(
+			runner.cfg.organization,
+			runner.cfg.dashboardURL,
+			failedWorkspaces,
+		)
+	}
+
+	if runErr := failedApplyJobsError(ctx, runner.cfg, jobs); runErr != nil {
 		errs = append(errs, runErr)
 	}
 
@@ -590,6 +612,47 @@ func (runner *dagRunner) collectOutcomeError(ctx context.Context, jobs []tracked
 	slog.ErrorContext(ctx, "Terrakube commit DAG completed with errors", "err", joined)
 
 	return joined
+}
+
+func failedApplyJobsError(ctx context.Context, cfg submitConfig, jobs []trackedJob) error {
+	var failed []string
+
+	for _, job := range jobs {
+		if !isFailureStatus(job.status) {
+			continue
+		}
+
+		entry := job.failureSummary()
+		if wsURL := formatWorkspaceURL(
+			cfg.dashboardURL,
+			cfg.organization,
+			job.workspaceID,
+		); wsURL != "" {
+			entry += " (" + wsURL + ")"
+		}
+
+		failed = append(failed, entry)
+	}
+
+	if len(failed) == 0 {
+		return nil
+	}
+
+	summary := strings.Join(failed, ", ")
+	slog.ErrorContext(
+		ctx,
+		"Terrakube runs did not succeed",
+		"failures",
+		summary,
+		"err",
+		errTerrakubeRunFailed,
+	)
+
+	return fmt.Errorf(
+		"%w: %s; start a new apply directly in Terrakube on the latest main commit",
+		errTerrakubeRunFailed,
+		summary,
+	)
 }
 
 func terminalNodeState(status reconcile.Status) dagNodeState {

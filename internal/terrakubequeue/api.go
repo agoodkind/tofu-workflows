@@ -19,32 +19,33 @@ import (
 )
 
 const (
-	httpPathSeparator       = "/"
-	jobQueryPrefix          = jobAPIPath + "?"
-	httpsScheme             = "https"
-	workspaceType           = "workspace"
-	jobCommentPrefix        = "deployment-main-"
-	organizationAPIPath     = "/organization/"
-	jobAPIPath              = "/job"
-	jobByIDPathFormat       = jobAPIPath + "/%s"
-	workspaceAPIPath        = "/workspace/"
-	tfeDiscardRunPathFormat = "/remote/tfe/v2/runs/run-%s/actions/discard"
-	jobFilterParameter      = "filter[job]"
-	jobFilterFormat         = "workspace.id==%s;comments==%s;templateReference==%s"
-	acceptHeader            = "Accept"
-	contentTypeHeader       = "Content-Type"
-	authorizationHeader     = "Authorization"
-	bearerPrefix            = "Bearer "
-	deploymentAudience      = "terrakube-deploy"
-	planAudience            = "terrakube-plan"
-	mediaType               = "application/vnd.api+json"
-	jobType                 = "job"
-	mainBranchName          = "main"
-	decimalBase             = 10
-	jobIDBitSize            = 64
-	maxStepOutputReadBytes  = 4 << 20
-	maxGetAttempts          = 4
-	defaultRetryBaseDelay   = 500 * time.Millisecond
+	httpPathSeparator        = "/"
+	jobQueryPrefix           = jobAPIPath + "?"
+	httpsScheme              = "https"
+	workspaceType            = "workspace"
+	jobCommentPrefix         = "deployment-main-"
+	organizationAPIPath      = "/organization/"
+	jobAPIPath               = "/job"
+	jobByIDPathFormat        = jobAPIPath + "/%s"
+	workspaceAPIPath         = "/workspace/"
+	tfeDiscardRunPathFormat  = "/remote/tfe/v2/runs/run-%s/actions/discard"
+	jobFilterParameter       = "filter[job]"
+	jobFilterFormat          = "workspace.id==%s;comments==%s;templateReference==%s"
+	workspaceJobFilterFormat = "workspace.id==%s;templateReference==%s"
+	acceptHeader             = "Accept"
+	contentTypeHeader        = "Content-Type"
+	authorizationHeader      = "Authorization"
+	bearerPrefix             = "Bearer "
+	deploymentAudience       = "terrakube-deploy"
+	planAudience             = "terrakube-plan"
+	mediaType                = "application/vnd.api+json"
+	jobType                  = "job"
+	mainBranchName           = "main"
+	decimalBase              = 10
+	jobIDBitSize             = 64
+	maxStepOutputReadBytes   = 4 << 20
+	maxGetAttempts           = 4
+	defaultRetryBaseDelay    = 500 * time.Millisecond
 )
 
 type apiClient struct {
@@ -210,7 +211,82 @@ func (client apiClient) SubmitCommit(ctx context.Context, sha string) (string, e
 }
 
 func (client apiClient) Lookup(ctx context.Context, sha string) ([]reconcile.Job, error) {
-	return client.lookupByComment(ctx, jobCommentPrefix+sha)
+	target := canonicalCommit(sha)
+	if target == "" {
+		return client.lookupByComment(ctx, jobCommentPrefix+sha)
+	}
+
+	all, err := client.listApplyJobs(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var matched []reconcile.Job
+
+	for _, job := range all {
+		if job.Commit == target {
+			matched = append(matched, job)
+		}
+	}
+
+	return matched, nil
+}
+
+func (client apiClient) listApplyJobs(ctx context.Context) ([]reconcile.Job, error) {
+	query := url.Values{}
+	query.Set(
+		jobFilterParameter,
+		fmt.Sprintf(workspaceJobFilterFormat, client.Workspace, client.Template),
+	)
+	var response envelope[[]resource]
+	if err := request(
+		ctx,
+		client,
+		http.MethodGet,
+		jobQueryPrefix+query.Encode(),
+		nil,
+		&response,
+	); err != nil {
+		return nil, err
+	}
+
+	jobs := make([]reconcile.Job, 0, len(response.Data))
+
+	for _, record := range response.Data {
+		if record.Type != jobType || record.ID == "" ||
+			record.Attributes.Template != client.Template ||
+			record.Relationships.Workspace.Data.ID != client.Workspace {
+			return nil, errUnexpectedJob
+		}
+
+		if record.Attributes.OverrideBranch != "" &&
+			record.Attributes.OverrideBranch != mainBranchName {
+			continue
+		}
+
+		jobs = append(
+			jobs,
+			reconcile.Job{
+				ID:     record.ID,
+				Status: record.Attributes.Status,
+				Commit: resolveApplyJobCommit(record.Attributes),
+			},
+		)
+	}
+
+	return jobs, nil
+}
+
+func resolveApplyJobCommit(attrs attributes) string {
+	if commit := canonicalCommit(attrs.Commit); commit != "" {
+		return commit
+	}
+
+	if suffix, ok := strings.CutPrefix(attrs.Comments, jobCommentPrefix); ok {
+		return canonicalCommit(suffix)
+	}
+
+	return ""
 }
 
 func (client apiClient) submitPlanJob(

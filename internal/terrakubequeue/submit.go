@@ -21,7 +21,7 @@ var (
 	errInvalidCommitStatus = errors.New(commitStatusEnv + " must be a boolean")
 	errRerunForbidden      = errors.New(
 		"manual workflow re-runs of Terrakube apply are forbidden; " +
-			"queue a new apply on the latest commit per workspace in Terrakube",
+			"start a new apply directly in Terrakube on the latest main commit",
 	)
 	errSubmitRepository = errors.New(
 		promotionRepositoryEnv + " or " + githubRepositoryEnv +
@@ -162,7 +162,7 @@ type submitConfig struct {
 //	Input: commits A and B
 //	Result: one job for alpha at A and one for beta at B
 func (service Service) Submit(ctx context.Context, checkout, base, head string) error {
-	if err := service.rejectWorkflowRerun(ctx); err != nil {
+	if err := service.rejectWorkflowRerun(ctx, checkout, base, head); err != nil {
 		return err
 	}
 
@@ -330,7 +330,12 @@ func (service Service) submitAPIClient(cfg submitConfig, workspaceID string) api
 	}
 }
 
-func (service Service) rejectWorkflowRerun(ctx context.Context) error {
+func (service Service) rejectWorkflowRerun(
+	ctx context.Context,
+	checkout string,
+	base string,
+	head string,
+) error {
 	if service.deps.Environment == nil {
 		return nil
 	}
@@ -351,6 +356,18 @@ func (service Service) rejectWorkflowRerun(ctx context.Context) error {
 		return nil
 	}
 
+	dashboardURL, orgID, workspaces := service.rerunAffectedWorkspaces(ctx, checkout, base, head)
+	guidance := formatRetryGuidance(dashboardURL, orgID, workspaces)
+
+	if service.deps.Output != nil {
+		streamer := newJobStreamer(service.deps.Output)
+		if guidance != "" {
+			streamer.write(guidance + streamNewline)
+		} else {
+			streamer.write(errRerunForbidden.Error() + streamNewline)
+		}
+	}
+
 	slog.ErrorContext(
 		ctx,
 		"refusing GitHub Actions re-run of Terrakube apply",
@@ -360,7 +377,89 @@ func (service Service) rejectWorkflowRerun(ctx context.Context) error {
 		errRerunForbidden,
 	)
 
+	if guidance != "" {
+		return fmt.Errorf(
+			"%w (%s=%d)\n%s",
+			errRerunForbidden,
+			githubRunAttemptEnv,
+			attempt,
+			guidance,
+		)
+	}
+
 	return fmt.Errorf("%w (%s=%d)", errRerunForbidden, githubRunAttemptEnv, attempt)
+}
+
+func (service Service) rerunAffectedWorkspaces(
+	ctx context.Context,
+	checkout string,
+	base string,
+	head string,
+) (string, string, []retryWorkspace) {
+	loaded, err := readEnrollment(ctx, checkout)
+	if err != nil {
+		return "", "", nil
+	}
+
+	var fallbackOrgID, fallbackDashboardURL string
+	if loaded.terrakube != nil {
+		fallbackOrgID = loaded.terrakube.OrganizationID
+		fallbackDashboardURL = loaded.terrakube.DashboardURL
+	}
+
+	orgID := resolveSetting(service.deps.Environment(organizationIDEnv), fallbackOrgID)
+	dashboardURL := strings.TrimSpace(
+		resolveSetting(service.deps.Environment(dashboardURLEnv), fallbackDashboardURL),
+	)
+
+	targets := enabledDirectTargets(loaded.targets)
+	if len(targets) == 0 {
+		return dashboardURL, orgID, nil
+	}
+
+	baseSHA := canonicalCommit(base)
+	headSHA := canonicalCommit(head)
+	if baseSHA == "" || headSHA == "" {
+		return dashboardURL, orgID, nil
+	}
+
+	repo, err := gitSource{Directory: checkout}.repository()
+	if err != nil {
+		return dashboardURL, orgID, nil
+	}
+
+	steps, err := firstParentSteps(ctx, repo, baseSHA, headSHA)
+	if err != nil {
+		return dashboardURL, orgID, nil
+	}
+
+	seen := map[string]bool{}
+
+	var workspaces []retryWorkspace
+
+	for _, step := range steps {
+		selected, err := step.affectedTargets(ctx, repo, targets)
+		if err != nil {
+			return dashboardURL, orgID, nil
+		}
+
+		for _, entry := range selected {
+			if seen[entry.WorkspaceID] {
+				continue
+			}
+
+			seen[entry.WorkspaceID] = true
+			workspaces = append(
+				workspaces,
+				retryWorkspace{
+					name: entry.Name,
+					id:   entry.WorkspaceID,
+				},
+			)
+		}
+	}
+
+	return dashboardURL, orgID, workspaces
 }
 
 func (service Service) readSubmitConfig(fallback *TerrakubeConfig) (submitConfig, error) {

@@ -44,6 +44,9 @@ type dependencyGate struct {
 	currentRunID  int64
 	statusTarget  *commitStatusReporter
 	targetsByHead map[string][]Target
+	mainRank      map[string]int
+	mainNext      *object.Commit
+	mainExhausted bool
 }
 
 func newDependencyGate(
@@ -123,7 +126,7 @@ func (service Service) waitForSameWorkspace(
 	grace := 0
 
 	for {
-		outcome, failedJob, err := service.evaluateWorkspaceCommit(ctx, gate, target, prevSHA)
+		outcome, failedJob, err := service.evaluateWorkspaceAtOrAfter(ctx, gate, target, prevSHA)
 		if err != nil {
 			return err
 		}
@@ -248,7 +251,7 @@ func (service Service) pollUpstreamOnce(
 	newerSHA string,
 	grace *int,
 ) (bool, error) {
-	outcome, _, err := service.evaluateWorkspaceCommit(ctx, gate, upstream, requiredSHA)
+	outcome, _, err := service.evaluateWorkspaceAtOrAfter(ctx, gate, upstream, requiredSHA)
 	if err != nil {
 		return false, err
 	}
@@ -274,20 +277,19 @@ func (service Service) pollUpstreamOnce(
 		}
 	}
 
-	if newerSHA != "" {
-		resolved, waitNewer, err := service.checkNewerUpstreamFix(
+	if newerSHA != "" && gate.github != nil {
+		active, err := gate.github.hasActiveWorkflowRun(
 			ctx,
-			gate,
-			commitSHA,
-			upstream,
+			gate.workflowFile,
 			newerSHA,
+			gate.currentRunID,
 		)
 		if err != nil {
 			return false, err
 		}
 
-		if resolved || waitNewer {
-			return resolved, nil
+		if active {
+			return false, service.sleepForGate(ctx, gate, commitSHA, upstream.Name, newerSHA)
 		}
 	}
 
@@ -309,6 +311,18 @@ func (service Service) pollUpstreamOnce(
 		errUpstreamBlocked,
 	)
 
+	wsURL := formatWorkspaceURL(gate.cfg.dashboardURL, gate.cfg.organization, upstream.WorkspaceID)
+	if wsURL != "" {
+		return false, fmt.Errorf(
+			"%w: %s waits for %s at %s (%s)",
+			errUpstreamBlocked,
+			downstream.Name,
+			upstream.Name,
+			shortSHA(blockingSHA),
+			wsURL,
+		)
+	}
+
 	return false, fmt.Errorf(
 		"%w: %s waits for %s at %s",
 		errUpstreamBlocked,
@@ -316,33 +330,6 @@ func (service Service) pollUpstreamOnce(
 		upstream.Name,
 		shortSHA(blockingSHA),
 	)
-}
-
-func (service Service) checkNewerUpstreamFix(
-	ctx context.Context,
-	gate *dependencyGate,
-	commitSHA string,
-	upstream Target,
-	newerSHA string,
-) (bool, bool, error) {
-	outcome, _, err := service.evaluateWorkspaceCommit(ctx, gate, upstream, newerSHA)
-	if err != nil {
-		return false, false, err
-	}
-
-	if outcome == outcomeReady {
-		return true, false, nil
-	}
-
-	if outcome == outcomeWait {
-		if err := service.sleepForGate(ctx, gate, commitSHA, upstream.Name, newerSHA); err != nil {
-			return false, false, err
-		}
-
-		return false, true, nil
-	}
-
-	return false, false, nil
 }
 
 func (service Service) sleepForGate(
@@ -374,14 +361,14 @@ func (service Service) sleepForGate(
 	return service.deps.Wait(ctx)
 }
 
-func (service Service) evaluateWorkspaceCommit(
+func (service Service) evaluateWorkspaceAtOrAfter(
 	ctx context.Context,
 	gate *dependencyGate,
 	target Target,
-	sha string,
+	requiredSHA string,
 ) (dependencyOutcome, reconcile.Job, error) {
 	api := service.submitAPIClient(gate.cfg, target.WorkspaceID)
-	jobs, err := api.Lookup(ctx, sha)
+	jobs, err := api.listApplyJobs(ctx)
 	if err != nil {
 		slog.ErrorContext(
 			ctx,
@@ -389,7 +376,7 @@ func (service Service) evaluateWorkspaceCommit(
 			"workspace",
 			target.Name,
 			"commit",
-			sha,
+			requiredSHA,
 			"err",
 			err,
 		)
@@ -397,12 +384,16 @@ func (service Service) evaluateWorkspaceCommit(
 		return outcomeMissing, reconcile.Job{}, fmt.Errorf(
 			"lookup job for %s at %s: %w",
 			target.Name,
-			sha,
+			requiredSHA,
 			err,
 		)
 	}
 
-	outcome, latestFailed := classifyCommitJobs(jobs)
+	outcome, latestFailed, err := classifyJobsAtOrAfter(ctx, gate, jobs, requiredSHA)
+	if err != nil {
+		return outcomeMissing, reconcile.Job{}, err
+	}
+
 	if outcome != outcomeMissing {
 		return outcome, latestFailed, nil
 	}
@@ -411,7 +402,7 @@ func (service Service) evaluateWorkspaceCommit(
 		active, err := gate.github.hasActiveWorkflowRun(
 			ctx,
 			gate.workflowFile,
-			sha,
+			requiredSHA,
 			gate.currentRunID,
 		)
 		if err != nil {
@@ -426,7 +417,12 @@ func (service Service) evaluateWorkspaceCommit(
 	return outcomeMissing, reconcile.Job{}, nil
 }
 
-func classifyCommitJobs(jobs []reconcile.Job) (dependencyOutcome, reconcile.Job) {
+func classifyJobsAtOrAfter(
+	ctx context.Context,
+	gate *dependencyGate,
+	jobs []reconcile.Job,
+	requiredSHA string,
+) (dependencyOutcome, reconcile.Job, error) {
 	var latestFailed reconcile.Job
 
 	var latestFailedNum uint64
@@ -435,8 +431,27 @@ func classifyCommitJobs(jobs []reconcile.Job) (dependencyOutcome, reconcile.Job)
 	hasFailed := false
 
 	for _, job := range jobs {
+		if isActiveStatus(job.Status) && job.Commit == "" {
+			hasActive = true
+
+			continue
+		}
+
+		if job.Commit == "" {
+			continue
+		}
+
+		atOrAfter, err := gate.commitAtOrAfter(ctx, job.Commit, requiredSHA)
+		if err != nil {
+			return outcomeMissing, reconcile.Job{}, err
+		}
+
+		if !atOrAfter {
+			continue
+		}
+
 		if job.Status == reconcile.StatusCompleted || job.Status == reconcile.StatusNoChanges {
-			return outcomeReady, reconcile.Job{}
+			return outcomeReady, reconcile.Job{}, nil
 		}
 
 		if isActiveStatus(job.Status) {
@@ -456,14 +471,14 @@ func classifyCommitJobs(jobs []reconcile.Job) (dependencyOutcome, reconcile.Job)
 	}
 
 	if hasActive {
-		return outcomeWait, reconcile.Job{}
+		return outcomeWait, reconcile.Job{}, nil
 	}
 
 	if hasFailed {
-		return outcomeFailed, latestFailed
+		return outcomeFailed, latestFailed, nil
 	}
 
-	return outcomeMissing, reconcile.Job{}
+	return outcomeMissing, reconcile.Job{}, nil
 }
 
 func (gate *dependencyGate) isPendingWithinGrace(
@@ -629,82 +644,133 @@ func (service Service) completedAffectingAfter(
 	afterSHA string,
 	target Target,
 ) (string, bool, error) {
-	tip, err := commitAtRef(gate.repo, originMain)
+	afterRank, found, err := gate.mainCommitRank(ctx, afterSHA)
 	if err != nil {
 		return "", false, err
 	}
 
-	cursor := tip
+	if !found {
+		return "", false, nil
+	}
 
-	for range maxDependencyHistoryScan {
-		if err := ctx.Err(); err != nil {
-			slog.WarnContext(
-				ctx,
-				"superseded workspace history scan cancelled",
-				"workspace",
-				target.Name,
-				"commit",
-				afterSHA,
-				"err",
-				err,
-			)
-
-			return "", false, fmt.Errorf("scan superseded workspace history: %w", err)
-		}
-
-		if cursor.Hash.String() == afterSHA || cursor.NumParents() == 0 {
-			return "", false, nil
-		}
-
-		parent, err := cursor.Parent(0)
-		if err != nil {
-			slog.ErrorContext(ctx, "read first parent commit", "commit", cursor.Hash, "err", err)
-
-			return "", false, fmt.Errorf("read first parent of %s: %w", cursor.Hash, err)
-		}
-
-		candidateSHA := cursor.Hash.String()
-		affected, err := gate.stepAffectsTarget(
+	api := service.submitAPIClient(gate.cfg, target.WorkspaceID)
+	jobs, err := api.listApplyJobs(ctx)
+	if err != nil {
+		slog.ErrorContext(
 			ctx,
-			commitStep{base: parent.Hash.String(), head: candidateSHA},
-			target,
+			"lookup newer Terrakube job",
+			"workspace",
+			target.Name,
+			"commit",
+			afterSHA,
+			"err",
+			err,
 		)
+
+		return "", false, fmt.Errorf("lookup job for %s after %s: %w", target.Name, afterSHA, err)
+	}
+
+	bestSHA := ""
+	bestRank := afterRank
+
+	for _, job := range jobs {
+		if job.Status != reconcile.StatusCompleted && job.Status != reconcile.StatusNoChanges {
+			continue
+		}
+
+		if job.Commit == "" {
+			continue
+		}
+
+		rank, ok, err := gate.mainCommitRank(ctx, job.Commit)
 		if err != nil {
 			return "", false, err
 		}
 
-		if affected {
-			api := service.submitAPIClient(gate.cfg, target.WorkspaceID)
-			jobs, err := api.Lookup(ctx, candidateSHA)
-			if err != nil {
-				slog.ErrorContext(
-					ctx,
-					"lookup newer Terrakube job",
-					"workspace",
-					target.Name,
-					"commit",
-					candidateSHA,
-					"err",
-					err,
-				)
-
-				return "", false, fmt.Errorf(
-					"lookup job for %s at %s: %w",
-					target.Name,
-					candidateSHA,
-					err,
-				)
-			}
-
-			if outcome, _ := classifyCommitJobs(jobs); outcome == outcomeReady {
-				return candidateSHA, true, nil
-			}
+		if ok && rank < bestRank {
+			bestRank = rank
+			bestSHA = job.Commit
 		}
-
-		cursor = parent
 	}
 
-	return "", false, nil
+	return bestSHA, bestSHA != "", nil
+}
+
+func (gate *dependencyGate) commitAtOrAfter(
+	ctx context.Context,
+	candidateSHA string,
+	requiredSHA string,
+) (bool, error) {
+	requiredRank, reqOK, err := gate.mainCommitRank(ctx, requiredSHA)
+	if err != nil || !reqOK {
+		return false, err
+	}
+
+	candidateRank, candOK, err := gate.mainCommitRank(ctx, candidateSHA)
+	if err != nil || !candOK {
+		return false, err
+	}
+
+	return candidateRank <= requiredRank, nil
+}
+
+func (gate *dependencyGate) mainCommitRank(
+	ctx context.Context,
+	targetSHA string,
+) (int, bool, error) {
+	if gate.mainRank == nil {
+		tip, err := commitAtRef(gate.repo, originMain)
+		if err != nil {
+			return 0, false, err
+		}
+
+		gate.mainRank = map[string]int{}
+		gate.mainNext = tip
+	}
+
+	if rank, ok := gate.mainRank[targetSHA]; ok {
+		return rank, true, nil
+	}
+
+	for !gate.mainExhausted && gate.mainNext != nil {
+		if err := ctx.Err(); err != nil {
+			slog.WarnContext(
+				ctx,
+				"main history rank scan cancelled",
+				"commit",
+				targetSHA,
+				"err",
+				err,
+			)
+
+			return 0, false, fmt.Errorf("scan main history: %w", err)
+		}
+
+		current := gate.mainNext
+		hash := current.Hash.String()
+		rank := len(gate.mainRank)
+		gate.mainRank[hash] = rank
+
+		if current.NumParents() == 0 {
+			gate.mainNext = nil
+			gate.mainExhausted = true
+		} else {
+			parent, err := current.Parent(0)
+			if err != nil {
+				slog.ErrorContext(ctx, "read first parent commit", "commit", hash, "err", err)
+
+				return 0, false, fmt.Errorf("read first parent of %s: %w", hash, err)
+			}
+
+			gate.mainNext = parent
+		}
+
+		if hash == targetSHA {
+			return rank, true, nil
+		}
+	}
+
+	return 0, false, nil
 }
 
 func (gate *dependencyGate) stepAffectsTarget(

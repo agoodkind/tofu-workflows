@@ -12,20 +12,21 @@ import (
 )
 
 const (
-	mainPlanMarker         = "<!-- terrakube-main-plan -->"
-	mainPlanHeading        = "📋 Terrakube Plan (Main)"
-	planCommentMarker      = "<!-- terrakube-plan -->"
-	applyCommentMarker     = "<!-- terrakube-apply -->"
-	planCommentHeading     = "🔍 Terrakube Plan (PR)"
-	applyCommentHeading    = "🚀 Terrakube Apply (Main)"
-	stepStatusNotExecuted  = "notExecuted"
-	dashboardRunPathFormat = "/organizations/%s/workspaces/%s/runs/%s"
-	shortSHALength         = 7
-	maxCommentBytes        = 58000
-	minOutputBudgetBytes   = 64
-	defaultFenceLength     = 3
-	codeFenceLangText      = "text"
-	codeFenceLangDiff      = "diff"
+	mainPlanMarker               = "<!-- terrakube-main-plan -->"
+	mainPlanHeading              = "📋 Terrakube Plan (Main)"
+	planCommentMarker            = "<!-- terrakube-plan -->"
+	applyCommentMarker           = "<!-- terrakube-apply -->"
+	planCommentHeading           = "🔍 Terrakube Plan (PR)"
+	applyCommentHeading          = "🚀 Terrakube Apply (Main)"
+	stepStatusNotExecuted        = "notExecuted"
+	dashboardWorkspacePathFormat = "/organizations/%s/workspaces/%s"
+	dashboardRunPathFormat       = "/organizations/%s/workspaces/%s/runs/%s"
+	shortSHALength               = 7
+	maxCommentBytes              = 58000
+	minOutputBudgetBytes         = 64
+	defaultFenceLength           = 3
+	codeFenceLangText            = "text"
+	codeFenceLangDiff            = "diff"
 
 	resourceCountMatchLen   = 5
 	resourceCountImportIdx  = 1
@@ -361,6 +362,18 @@ func selectStepByName(steps []jobStep, target string) (jobStep, bool) {
 	}
 
 	return jobStep{}, false
+}
+
+func formatWorkspaceURL(dashboardURL, orgID, workspaceID string) string {
+	if dashboardURL == "" || orgID == "" || workspaceID == "" {
+		return ""
+	}
+
+	return strings.TrimRight(dashboardURL, httpPathSeparator) + fmt.Sprintf(
+		dashboardWorkspacePathFormat,
+		orgID,
+		workspaceID,
+	)
 }
 
 func formatRunURL(dashboardURL, orgID, workspaceID, jobID string) string {

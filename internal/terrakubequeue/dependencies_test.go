@@ -29,11 +29,13 @@ const (
 )
 
 type depFakeJob struct {
-	id          string
-	workspaceID string
-	commitID    string
-	status      reconcile.Status
-	applyOutput string
+	id             string
+	workspaceID    string
+	commitID       string
+	comments       string
+	overrideBranch string
+	status         reconcile.Status
+	applyOutput    string
 }
 
 type depFakeServer struct {
@@ -63,6 +65,17 @@ func (s *depFakeServer) addJob(
 	status reconcile.Status,
 	applyOutput string,
 ) string {
+	return s.addJobWithMeta(wsID, commitSHA, jobCommentPrefix+commitSHA, "", status, applyOutput)
+}
+
+func (s *depFakeServer) addJobWithMeta(
+	wsID string,
+	commitSHA string,
+	comments string,
+	overrideBranch string,
+	status reconcile.Status,
+	applyOutput string,
+) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -71,11 +84,13 @@ func (s *depFakeServer) addJob(
 	s.jobs = append(
 		s.jobs,
 		&depFakeJob{
-			id:          id,
-			workspaceID: wsID,
-			commitID:    commitSHA,
-			status:      status,
-			applyOutput: applyOutput,
+			id:             id,
+			workspaceID:    wsID,
+			commitID:       commitSHA,
+			comments:       comments,
+			overrideBranch: overrideBranch,
+			status:         status,
+			applyOutput:    applyOutput,
 		},
 	)
 
@@ -114,26 +129,40 @@ func (s *depFakeServer) handler() http.Handler {
 
 		case r.Method == http.MethodGet && r.URL.Path == prefix+jobAPIPath:
 			filter := r.URL.Query().Get(jobFilterParameter)
-			parts := strings.Split(filter, ";")
-			wsID := strings.TrimPrefix(parts[0], "workspace.id==")
-			comments := strings.TrimPrefix(parts[1], "comments==")
+			var wsID, comments string
+
+			for _, part := range strings.Split(filter, ";") {
+				if v, ok := strings.CutPrefix(part, "workspace.id=="); ok {
+					wsID = v
+				} else if v, ok := strings.CutPrefix(part, "comments=="); ok {
+					comments = v
+				}
+			}
+
 			var items []string
 
 			for _, job := range s.jobs {
-				if job.workspaceID == wsID && jobCommentPrefix+job.commitID == comments {
-					items = append(
-						items,
-						fmt.Sprintf(
-							`{"type":"job","id":%q,"attributes":{"comments":%q,"templateReference":%q,"status":%q,"commitId":%q},"relationships":{"workspace":{"data":{"type":"workspace","id":%q}}}}`,
-							job.id,
-							comments,
-							submitTestTemplateID,
-							job.status,
-							job.commitID,
-							wsID,
-						),
-					)
+				if job.workspaceID != wsID {
+					continue
 				}
+
+				if comments != "" && job.comments != comments {
+					continue
+				}
+
+				items = append(
+					items,
+					fmt.Sprintf(
+						`{"type":"job","id":%q,"attributes":{"comments":%q,"templateReference":%q,"status":%q,"commitId":%q,"overrideBranch":%q},"relationships":{"workspace":{"data":{"type":"workspace","id":%q}}}}`,
+						job.id,
+						job.comments,
+						submitTestTemplateID,
+						job.status,
+						job.commitID,
+						job.overrideBranch,
+						wsID,
+					),
+				)
 			}
 
 			_, _ = fmt.Fprintf(w, `{"data":[%s]}`, strings.Join(items, ","))
@@ -154,6 +183,7 @@ func (s *depFakeServer) handler() http.Handler {
 				id:          id,
 				workspaceID: wsID,
 				commitID:    payload.Data.Attributes.Commit,
+				comments:    payload.Data.Attributes.Comments,
 				status:      status,
 			}
 			s.jobs = append(s.jobs, job)
