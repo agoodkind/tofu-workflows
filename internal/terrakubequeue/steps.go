@@ -15,6 +15,10 @@ func (polling jobPolling) refresh(
 	stream *jobStreamer,
 	jobs []trackedJob,
 ) error {
+	if polling.plans == nil {
+		return nil
+	}
+
 	for index, job := range jobs {
 		if job.status == reconcile.StatusPending || job.status == reconcile.StatusQueue {
 			continue

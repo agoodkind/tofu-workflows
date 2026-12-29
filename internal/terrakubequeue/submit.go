@@ -15,16 +15,25 @@ import (
 )
 
 var (
-	errCommitOutsideMain = errors.New("commit is outside main first-parent history")
-	errRootCommit        = errors.New("cannot compute parent diff for a root commit")
-	errInvalidCommentPR  = errors.New(commentPREnv + " must be a boolean")
-	errSubmitRepository  = errors.New(
+	errCommitOutsideMain   = errors.New("commit is outside main first-parent history")
+	errRootCommit          = errors.New("cannot compute parent diff for a root commit")
+	errInvalidCommentPR    = errors.New(commentPREnv + " must be a boolean")
+	errInvalidCommitStatus = errors.New(commitStatusEnv + " must be a boolean")
+	errSubmitRepository    = errors.New(
 		promotionRepositoryEnv + " or " + githubRepositoryEnv +
 			" must be a GitHub owner/repository name",
 	)
 )
 
-type commentPRContextKey struct{}
+type (
+	commentPRContextKey    struct{}
+	commitStatusContextKey struct{}
+)
+
+const (
+	statusRunningText   = "Running Terrakube apply"
+	statusSucceededText = "Terrakube apply succeeded"
+)
 
 // WithCommentPR sets a context override for TERRAKUBE_COMMENT_PR on Submit.
 //
@@ -51,6 +60,70 @@ func CommentPR(ctx context.Context) (bool, bool) {
 	value, ok := ctx.Value(commentPRContextKey{}).(bool)
 
 	return value, ok
+}
+
+// WithCommitStatus sets a context override for TERRAKUBE_COMMIT_STATUS on
+// Submit.
+//
+// Passing enabled=true makes Submit publish pending, success, and failure
+// GitHub Commit Status updates on each processed commit SHA.
+//
+// Example: an explicit flag enables commit status reporting for one run.
+//
+//	Input: TERRAKUBE_COMMIT_STATUS=false, --commit-status=true
+//	Result: Submit updates the terrakube/apply Commit Status on each commit.
+func WithCommitStatus(ctx context.Context, enabled bool) context.Context {
+	return context.WithValue(ctx, commitStatusContextKey{}, enabled)
+}
+
+// CommitStatus reports whether WithCommitStatus set an explicit commit-status
+// override on ctx.
+//
+// Example: a caller explicitly enables commit status reporting.
+//
+//	Input: --commit-status=true
+//	Result: true, true
+func CommitStatus(ctx context.Context) (bool, bool) {
+	value, ok := ctx.Value(commitStatusContextKey{}).(bool)
+
+	return value, ok
+}
+
+type commitStatusReporter struct {
+	client    *githubClient
+	targetURL string
+	enabled   bool
+	lastKey   string
+}
+
+func (reporter *commitStatusReporter) update(
+	ctx context.Context,
+	sha string,
+	state string,
+	description string,
+) error {
+	if !reporter.enabled || reporter.client == nil {
+		return nil
+	}
+
+	key := sha + "|" + state + "|" + description
+	if reporter.lastKey == key {
+		return nil
+	}
+
+	if err := reporter.client.createCommitStatus(
+		ctx,
+		sha,
+		state,
+		description,
+		reporter.targetURL,
+	); err != nil {
+		return err
+	}
+
+	reporter.lastKey = key
+
+	return nil
 }
 
 type commitStep struct {
@@ -104,6 +177,11 @@ func (service Service) Submit(ctx context.Context, checkout, base, head string) 
 		return err
 	}
 
+	commitStatus, err := service.shouldReportCommitStatus(ctx)
+	if err != nil {
+		return err
+	}
+
 	targets := enabledDirectTargets(loaded.targets)
 	if len(targets) == 0 {
 		return nil
@@ -119,6 +197,25 @@ func (service Service) Submit(ctx context.Context, checkout, base, head string) 
 		return err
 	}
 
+	ghClient, err := service.optionalGitHubClient(cfg.repository, commitStatus)
+	if err != nil {
+		return err
+	}
+
+	statusReporter := commitStatusReporter{
+		client:    ghClient,
+		targetURL: currentActionsRunURL(service.deps.Environment, cfg.repository),
+		enabled:   commitStatus,
+	}
+	gate := newDependencyGate(
+		repo,
+		cfg,
+		targets,
+		ghClient,
+		service.deps.Environment,
+		&statusReporter,
+	)
+
 	verified := map[string]bool{}
 
 	for _, step := range steps {
@@ -128,6 +225,8 @@ func (service Service) Submit(ctx context.Context, checkout, base, head string) 
 			cfg,
 			targets,
 			verified,
+			gate,
+			&statusReporter,
 			step,
 			commentPR,
 		); err != nil {
@@ -156,6 +255,69 @@ func (service Service) shouldCommentPR(ctx context.Context) (bool, error) {
 	}
 
 	return enabled, nil
+}
+
+func (service Service) shouldReportCommitStatus(ctx context.Context) (bool, error) {
+	if override, ok := CommitStatus(ctx); ok {
+		return override, nil
+	}
+
+	raw := strings.TrimSpace(service.deps.Environment(commitStatusEnv))
+	if raw == "" {
+		return false, nil
+	}
+
+	enabled, err := strconv.ParseBool(raw)
+	if err != nil {
+		slog.ErrorContext(ctx, "parse commit-status setting", "value", raw, "err", err)
+
+		return false, fmt.Errorf("%w: %q", errInvalidCommitStatus, raw)
+	}
+
+	return enabled, nil
+}
+
+func (service Service) optionalGitHubClient(
+	repository string,
+	required bool,
+) (*githubClient, error) {
+	token := strings.TrimSpace(
+		resolveSetting(
+			service.deps.Environment(githubAuthEnv),
+			service.deps.Environment(ghAuthEnv),
+		),
+	)
+	if token == "" {
+		if required {
+			return nil, errMissingGitHubToken
+		}
+
+		return nil, nil
+	}
+
+	client, err := newGitHubClientWithToken(
+		service.deps.Environment,
+		repository,
+		token,
+		service.deps.HTTPClient,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return &client, nil
+}
+
+func (service Service) submitAPIClient(cfg submitConfig, workspaceID string) apiClient {
+	return apiClient{
+		BaseURL:      cfg.baseURL,
+		Organization: cfg.organization,
+		Workspace:    workspaceID,
+		Template:     cfg.template,
+		Audience:     deploymentAudience,
+		Token:        service.deps.Token,
+		Client:       service.deps.HTTPClient,
+	}
 }
 
 func (service Service) readSubmitConfig(fallback *TerrakubeConfig) (submitConfig, error) {
@@ -229,30 +391,122 @@ func (service Service) submitStep(
 	cfg submitConfig,
 	targets []Target,
 	verified map[string]bool,
+	gate *dependencyGate,
+	statusReporter *commitStatusReporter,
 	step commitStep,
 	commentPR bool,
 ) error {
-	var jobs []trackedJob
-
 	selected, err := step.affectedTargets(ctx, repo, targets)
 	if err != nil {
+		_ = statusReporter.update(ctx, step.head, commitStatusFailure, err.Error())
+
 		return err
 	}
 
-	for _, entry := range selected {
-		job, err := service.submitWorkspaceCommit(ctx, cfg, entry, verified, step.head)
-		if err != nil {
+	if len(selected) == 0 {
+		return statusReporter.update(ctx, step.head, commitStatusSuccess, statusNoWorkspacesText)
+	}
+
+	selected = attachAuthorizedDependencies(selected, targets)
+	if err := statusReporter.update(
+		ctx,
+		step.head,
+		commitStatusPending,
+		statusRunningText,
+	); err != nil {
+		return err
+	}
+
+	waves := topologicalWaves(selected)
+	enforceSameWorkspace := commentPR || service.deps.Wait != nil
+	var allJobs []trackedJob
+
+	for _, wave := range waves {
+		if err := service.waitForWavePrerequisites(
+			ctx,
+			gate,
+			step.head,
+			wave,
+			enforceSameWorkspace,
+		); err != nil {
+			_ = statusReporter.update(ctx, step.head, commitStatusFailure, err.Error())
+
 			return err
 		}
 
-		jobs = append(jobs, job)
+		if err := statusReporter.update(
+			ctx,
+			step.head,
+			commitStatusPending,
+			statusRunningText,
+		); err != nil {
+			return err
+		}
+
+		for _, entry := range wave {
+			job, err := service.submitWorkspaceCommit(ctx, cfg, entry, verified, step.head)
+			if err != nil {
+				_ = statusReporter.update(ctx, step.head, commitStatusFailure, err.Error())
+
+				return err
+			}
+
+			allJobs = append(allJobs, job)
+		}
+
+		if commentPR {
+			if err := service.commentApplyStep(ctx, cfg, step.head, allJobs); err != nil {
+				_ = statusReporter.update(ctx, step.head, commitStatusFailure, err.Error())
+
+				return err
+			}
+		} else if len(waves) > 1 {
+			if err := service.waitWaveJobs(ctx, cfg, allJobs); err != nil {
+				_ = statusReporter.update(ctx, step.head, commitStatusFailure, err.Error())
+
+				return err
+			}
+		}
 	}
 
-	if !commentPR || len(jobs) == 0 {
-		return nil
+	return statusReporter.update(ctx, step.head, commitStatusSuccess, statusSucceededText)
+}
+
+func attachAuthorizedDependencies(selected []Target, authorized []Target) []Target {
+	depsByWorkspace := make(map[string][]string, len(authorized))
+	for _, entry := range authorized {
+		depsByWorkspace[entry.WorkspaceID] = entry.DependsOn
 	}
 
-	return service.commentApplyStep(ctx, cfg, step.head, jobs)
+	enriched := make([]Target, len(selected))
+	for i, entry := range selected {
+		entry.DependsOn = depsByWorkspace[entry.WorkspaceID]
+		enriched[i] = entry
+	}
+
+	return enriched
+}
+
+func (service Service) waitWaveJobs(
+	ctx context.Context,
+	cfg submitConfig,
+	jobs []trackedJob,
+) error {
+	baseClient := service.submitAPIClient(cfg, "")
+	polling := jobPolling{
+		wait: service.deps.Wait,
+	}
+	if err := service.pollTrackedJobs(
+		ctx,
+		baseClient,
+		cfg.dashboardURL,
+		jobs,
+		polling,
+	); err != nil {
+		return err
+	}
+
+	return failedJobsError(ctx, jobs)
 }
 
 func (service Service) submitWorkspaceCommit(
