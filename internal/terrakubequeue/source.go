@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -243,6 +244,24 @@ func affects(files, inputs []string) bool {
 	return false
 }
 
+func affectsDirectories(files, directories []string) bool {
+	for _, file := range files {
+		if file == "" || !isOpenTofuConfigFile(file) {
+			continue
+		}
+
+		fileDir := path.Dir(file)
+
+		for _, dir := range directories {
+			if dir == repoRootPath || fileDir == dir {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 func matchesInput(file, input string) bool {
 	if isGlobInput(input) {
 		return matchGlob(input, file)
@@ -305,8 +324,7 @@ func (source gitSource) affectedInRepository(
 		changed = append(changed, change.From.Name, change.To.Name)
 	}
 
-	paths := append(slices.Clone(source.Shared), source.Root)
-	if affects(changed, paths) {
+	if affects(changed, source.Shared) || affectsDirectories(changed, []string{source.Root}) {
 		return true, nil
 	}
 
@@ -320,7 +338,8 @@ func (source gitSource) affectedInRepository(
 			return false, err
 		}
 
-		if affects(changed, modules) {
+		if affectsDirectories(changed, modules.directories) ||
+			affects(changed, modules.inputs) {
 			return true, nil
 		}
 	}

@@ -63,9 +63,9 @@ func TestSubmitEnrollmentHistory(t *testing.T) {
 	fixture.pushChanges(t, map[string]string{root: "locals { version = 1 }"})
 
 	catalog := `{"version":1,"apps":[{"name":"configs","repository":"example/configuration","deployments":[
-		{"name":"alpha","root":"opentofu/alpha","workspace_id":"` + submitTestAlphaWSID + `","enabled":true,"shared_inputs":[]},
-		{"name":"gamma","root":"opentofu/gamma","workspace_id":"` + gamma + `","enabled":true,"shared_inputs":[]},
-		{"name":"disabled","root":"opentofu/disabled","workspace_id":"` + submitTestDisabledWSID + `","enabled":true,"shared_inputs":[]}
+		{"name":"alpha","root":"opentofu/alpha","workspace_id":"` + submitTestAlphaWSID + `","enabled":true,"shared_inputs":[],"depends_on":[]},
+		{"name":"gamma","root":"opentofu/gamma","workspace_id":"` + gamma + `","enabled":true,"shared_inputs":[],"depends_on":[]},
+		{"name":"disabled","root":"opentofu/disabled","workspace_id":"` + submitTestDisabledWSID + `","enabled":true,"shared_inputs":[],"depends_on":[]}
 	]}]}`
 	enabled := fixture.pushChanges(t, map[string]string{registryPath: catalog})
 	fake := &fakeTerrakubeServer{existing: map[string]string{}}

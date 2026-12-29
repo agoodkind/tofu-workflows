@@ -5,3 +5,11 @@
 !/.go-mk-applied-notices
 !/.golangci-lint-baseline.txt
 !/.staticcheck-extra-baseline.txt
+.make/
+go.work
+go.work.sum
+!.golangci-lint-baseline.txt
+!.gocyclo-baseline.txt
+!.deadcode-baseline.txt
+!.staticcheck-extra-baseline.txt
+!.go-mk-applied-notices

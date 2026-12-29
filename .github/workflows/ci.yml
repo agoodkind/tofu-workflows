@@ -12,16 +12,21 @@ permissions:
   contents: read
 
 jobs:
-  plan-comment:
+  actions:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: node --test actions/terrakube-plan/comment.test.cjs
+      - uses: ./actions/setup-tofu-workflows
+        id: setup
+      - run: '"$TOFU_WORKFLOWS" --help'
+        env:
+          TOFU_WORKFLOWS: ${{ steps.setup.outputs.binary }}
 
   go:
     uses: agoodkind/go-makefile/.github/workflows/_ci.yml@main
+    secrets: inherit
     permissions:
       contents: read
       id-token: write

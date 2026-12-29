@@ -92,7 +92,7 @@ func TestUpdateReadsEnvironmentAndCallsGitHubAPI(t *testing.T) {
 
 	enrollments := `{"version":1,"apps":[{"name":"svc","repository":"org/svc","deployments":[` +
 		`{"name":"svc-qa","root":"opentofu/svc/qa","workspace_id":"11111111-1111-4000-8000-111111111111",` +
-		`"enabled":true,"shared_inputs":[],"release_manifest":"opentofu/svc/qa/release.json","release_mode":"direct"}]}]}`
+		`"enabled":true,"shared_inputs":[],"depends_on":[],"release_manifest":"opentofu/svc/qa/release.json","release_mode":"direct"}]}]}`
 
 	for relPath, content := range map[string]string{
 		".github/terrakube/enrollments.json": enrollments,

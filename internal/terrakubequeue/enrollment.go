@@ -101,9 +101,10 @@ func validHTTPURL(raw string) bool {
 }
 
 type registry struct {
-	Version   int              `json:"version"`
-	Terrakube *TerrakubeConfig `json:"terrakube,omitempty"`
-	Apps      []application    `json:"apps"`
+	Version         int              `json:"version"`
+	Terrakube       *TerrakubeConfig `json:"terrakube,omitempty"`
+	DependencyRules []dependencyRule `json:"dependency_rules,omitempty"`
+	Apps            []application    `json:"apps"`
 }
 
 type enrollment struct {
@@ -132,6 +133,7 @@ type Target struct {
 	Environment     string   `json:"environment,omitempty"`
 	Enabled         *bool    `json:"enabled"`
 	Shared          []string `json:"shared_inputs"`
+	DependsOn       []string `json:"depends_on"`
 	ReleaseManifest string   `json:"release_manifest,omitempty"`
 	ReleaseMode     string   `json:"release_mode,omitempty"`
 }
@@ -146,8 +148,12 @@ func validRepoPath(value string) bool {
 		) && !slices.Contains(components, git.GitDirName)
 }
 
-func (entry Target) valid() bool {
+func (entry Target) valid(requireDependsOn bool) bool {
 	if !slug.MatchString(entry.Name) || entry.Enabled == nil || entry.Shared == nil {
+		return false
+	}
+
+	if requireDependsOn && entry.DependsOn == nil {
 		return false
 	}
 
@@ -167,6 +173,20 @@ func (entry Target) valid() bool {
 		}
 
 		shared[input] = true
+	}
+
+	return entry.validDependencies()
+}
+
+func (entry Target) validDependencies() bool {
+	seen := make(map[string]bool, len(entry.DependsOn))
+
+	for _, dependency := range entry.DependsOn {
+		if !slug.MatchString(dependency) || dependency == entry.Name || seen[dependency] {
+			return false
+		}
+
+		seen[dependency] = true
 	}
 
 	return true
@@ -214,6 +234,10 @@ func (entry Target) validRelease() bool {
 }
 
 func (catalog registry) targets() ([]Target, error) {
+	return catalog.parseTargets(true)
+}
+
+func (catalog registry) parseTargets(requireDependsOn bool) ([]Target, error) {
 	if catalog.Version != registryVersion || catalog.Apps == nil {
 		return nil, errRegistry
 	}
@@ -242,7 +266,7 @@ func (catalog registry) targets() ([]Target, error) {
 		used[repositoryIndexPrefix+repo] = true
 
 		for _, entry := range app.Deployments {
-			if !entry.valid() || targetConflicts(used, entry) {
+			if !entry.valid(requireDependsOn) || targetConflicts(used, entry) {
 				return nil, errRegistry
 			}
 
@@ -258,6 +282,14 @@ func (catalog registry) targets() ([]Target, error) {
 	}
 
 	if !independentRoots(result) {
+		return nil, errRegistry
+	}
+
+	if !validDependencyGraph(result) {
+		return nil, errRegistry
+	}
+
+	if !validDependencyRules(catalog.DependencyRules, result) {
 		return nil, errRegistry
 	}
 
@@ -314,6 +346,51 @@ func independentRoots(entries []Target) bool {
 	}
 
 	return true
+}
+
+func validDependencyGraph(entries []Target) bool {
+	byName := make(map[string]Target, len(entries))
+	for _, entry := range entries {
+		byName[entry.Name] = entry
+	}
+
+	inDegree := make(map[string]int, len(entries))
+	dependents := make(map[string][]string, len(entries))
+
+	for _, entry := range entries {
+		for _, dependency := range entry.DependsOn {
+			if _, ok := byName[dependency]; !ok {
+				return false
+			}
+
+			inDegree[entry.Name]++
+			dependents[dependency] = append(dependents[dependency], entry.Name)
+		}
+	}
+
+	queue := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if inDegree[entry.Name] == 0 {
+			queue = append(queue, entry.Name)
+		}
+	}
+
+	visited := 0
+
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		visited++
+
+		for _, next := range dependents[current] {
+			inDegree[next]--
+			if inDegree[next] == 0 {
+				queue = append(queue, next)
+			}
+		}
+	}
+
+	return visited == len(entries)
 }
 
 func overlaps(left, right string) bool {
@@ -376,6 +453,21 @@ func readEnrollmentAtCommit(
 }
 
 func readEnrollmentFromCommit(ctx context.Context, commit *object.Commit) (enrollment, error) {
+	return readEnrollmentFromCommitWithPolicy(ctx, commit, true)
+}
+
+func readHistoricalEnrollmentFromCommit(
+	ctx context.Context,
+	commit *object.Commit,
+) (enrollment, error) {
+	return readEnrollmentFromCommitWithPolicy(ctx, commit, false)
+}
+
+func readEnrollmentFromCommitWithPolicy(
+	ctx context.Context,
+	commit *object.Commit,
+	requireDependsOn bool,
+) (enrollment, error) {
 	tree, err := commit.Tree()
 	if err != nil {
 		return enrollment{}, fmt.Errorf("read tree at %s: %w", commit.Hash, err)
@@ -394,7 +486,7 @@ func readEnrollmentFromCommit(ctx context.Context, commit *object.Commit) (enrol
 		return enrollment{}, fmt.Errorf("decode reviewed enrollments: %w", err)
 	}
 
-	targets, err := catalog.targets()
+	targets, err := catalog.parseTargets(requireDependsOn)
 	if err != nil {
 		return enrollment{}, err
 	}
@@ -408,6 +500,14 @@ func readEnrollmentFromCommit(ctx context.Context, commit *object.Commit) (enrol
 				commit.Hash,
 				err,
 			)
+		}
+	}
+
+	if requireDependsOn && len(catalog.DependencyRules) > 0 {
+		source := gitTreeRuleSource{rootTree: tree}
+		targets, err = resolveDependencyRules(ctx, source, targets, catalog.DependencyRules)
+		if err != nil {
+			return enrollment{}, err
 		}
 	}
 

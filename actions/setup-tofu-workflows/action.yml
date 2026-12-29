@@ -1,0 +1,33 @@
+# Install a verified CLI release for tofu-workflows actions.
+name: Set up tofu-workflows
+description: Install the latest tofu-workflows release with the go-makefile installer and cache the verified binary.
+outputs:
+  binary:
+    description: Absolute path to the verified tofu-workflows executable.
+    value: ${{ runner.temp }}/tofu-workflows-bin/tofu-workflows
+runs:
+  using: composite
+  steps:
+    - name: Resolve the latest tofu-workflows release
+      id: release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tag=$(gh release view --repo agoodkind/tofu-workflows --json tagName --jq .tagName)
+        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v6
+      with:
+        key: tofu-workflows-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.release.outputs.tag }}
+        path: ${{ runner.temp }}/tofu-workflows-bin
+    # The installer exits without a download when the cache restored this release.
+    - name: Install tofu-workflows
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        TAG: ${{ steps.release.outputs.tag }}
+      run: |
+        installer="$RUNNER_TEMP/go-makefile-install.sh"
+        curl -fsSL --retry 3 -o "$installer" https://raw.githubusercontent.com/agoodkind/go-makefile/main/install.sh
+        bash "$installer" --repo agoodkind/tofu-workflows --binary tofu-workflows \
+          --bin-dir "$RUNNER_TEMP/tofu-workflows-bin" --version "$TAG"

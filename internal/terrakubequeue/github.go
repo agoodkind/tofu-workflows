@@ -12,14 +12,21 @@ import (
 )
 
 const (
-	githubUserAgentValue  = "tofu-workflows"
-	githubCommentsPerPage = 100
-	githubMaxCommentPages = 100
-	githubClosedState     = "closed"
-	githubOpenState       = "open"
-	githubHeadSeparator   = ":"
-	gitHeadsPrefix        = "heads/"
-	gitRefsHeadsPrefix    = "refs/heads/"
+	githubUserAgentValue       = "tofu-workflows"
+	githubCommentsPerPage      = 100
+	githubMaxCommentPages      = 100
+	githubClosedState          = "closed"
+	githubOpenState            = "open"
+	githubHeadSeparator        = ":"
+	gitHeadsPrefix             = "heads/"
+	gitRefsHeadsPrefix         = "refs/heads/"
+	commitStatusContext        = "terrakube/apply"
+	commitStatusPending        = "pending"
+	commitStatusSuccess        = "success"
+	commitStatusFailure        = "failure"
+	commitStatusMaxDescription = 140
+	workflowCompletedStatus    = "completed"
+	workflowDispatchEvent      = "workflow_dispatch"
 )
 
 var (
@@ -31,7 +38,8 @@ var (
 	errReleaseManifestMissingSHA = errors.New(
 		"release manifest response did not include a blob SHA",
 	)
-	errMissingRefSHA = errors.New("branch reference did not include an object SHA")
+	errCommentPageLimit = errors.New("GitHub returned too many comment pages")
+	errMissingRefSHA    = errors.New("branch reference did not include an object SHA")
 )
 
 type githubClient struct {
@@ -45,12 +53,23 @@ func newGitHubClient(
 	repository string,
 	httpClient *http.Client,
 ) (githubClient, error) {
+	token := strings.TrimSpace(resolveSetting(env(githubAuthEnv), env(ghAuthEnv)))
+
+	return newGitHubClientWithToken(env, repository, token, httpClient)
+}
+
+func newGitHubClientWithToken(
+	env func(string) string,
+	repository string,
+	token string,
+	httpClient *http.Client,
+) (githubClient, error) {
 	owner, repo, hasSlash := strings.Cut(repository, repoPathSeparator)
 	if !hasSlash || owner == "" || repo == "" {
 		return githubClient{}, errSubmitRepository
 	}
 
-	token := strings.TrimSpace(resolveSetting(env(githubAuthEnv), env(ghAuthEnv)))
+	token = strings.TrimSpace(token)
 	if token == "" {
 		return githubClient{}, errMissingGitHubToken
 	}
@@ -148,6 +167,30 @@ func (client githubClient) findStickyComment(
 	prNumber int,
 	marker string,
 ) (int64, bool, error) {
+	var commentID int64
+
+	err := client.visitComments(
+		ctx,
+		prNumber,
+		func(comment *github.IssueComment) bool {
+			if !strings.HasPrefix(comment.GetBody(), marker) {
+				return true
+			}
+
+			commentID = comment.GetID()
+
+			return false
+		},
+	)
+
+	return commentID, commentID != 0, err
+}
+
+func (client githubClient) visitComments(
+	ctx context.Context,
+	prNumber int,
+	visit func(*github.IssueComment) bool,
+) error {
 	page := 1
 
 	for range githubMaxCommentPages {
@@ -164,23 +207,63 @@ func (client githubClient) findStickyComment(
 		if err != nil {
 			slog.ErrorContext(ctx, "list GitHub issue comments", "pr", prNumber, "err", err)
 
-			return 0, false, fmt.Errorf("list GitHub issue comments on PR #%d: %w", prNumber, err)
+			return fmt.Errorf("list GitHub issue comments on PR #%d: %w", prNumber, err)
 		}
 
 		for _, comment := range comments {
-			if strings.Contains(comment.GetBody(), marker) {
-				return comment.GetID(), true, nil
+			if !visit(comment) {
+				return nil
 			}
 		}
 
 		if resp == nil || resp.NextPage == 0 {
-			return 0, false, nil
+			return nil
 		}
 
 		page = resp.NextPage
 	}
 
-	return 0, false, nil
+	return fmt.Errorf("list comments on PR #%d: %w", prNumber, errCommentPageLimit)
+}
+
+func (client githubClient) hasLabel(
+	ctx context.Context,
+	prNumber int,
+	target string,
+) (bool, error) {
+	page := 1
+
+	for range githubMaxCommentPages {
+		labels, resp, err := client.api.Issues.ListLabelsByIssue(
+			ctx,
+			client.owner,
+			client.repo,
+			prNumber,
+			&github.ListOptions{
+				PerPage: githubCommentsPerPage,
+				Page:    page,
+			},
+		)
+		if err != nil {
+			slog.ErrorContext(ctx, "list GitHub issue labels", "pr", prNumber, "err", err)
+
+			return false, fmt.Errorf("list GitHub issue labels on PR #%d: %w", prNumber, err)
+		}
+
+		for _, label := range labels {
+			if strings.EqualFold(label.GetName(), target) {
+				return true, nil
+			}
+		}
+
+		if resp == nil || resp.NextPage == 0 {
+			return false, nil
+		}
+
+		page = resp.NextPage
+	}
+
+	return false, nil
 }
 
 func (client githubClient) upsertStickyComment(
@@ -492,4 +575,192 @@ func isGitHubStatus(err error, resp *github.Response, statusCode int) bool {
 	}
 
 	return false
+}
+
+func (client githubClient) createCommitStatus(
+	ctx context.Context,
+	sha string,
+	state string,
+	description string,
+	targetURL string,
+) error {
+	trimmed := truncateStatusDescription(description)
+	contextName := commitStatusContext
+	status := github.RepoStatus{
+		State:       &state,
+		Context:     &contextName,
+		Description: &trimmed,
+	}
+	if targetURL != "" {
+		status.TargetURL = &targetURL
+	}
+
+	if _, _, err := client.api.Repositories.CreateStatus(
+		ctx,
+		client.owner,
+		client.repo,
+		sha,
+		status,
+	); err != nil {
+		slog.ErrorContext(
+			ctx,
+			"create GitHub commit status",
+			"commit",
+			sha,
+			"state",
+			state,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("create commit status on %s: %w", sha, err)
+	}
+
+	return nil
+}
+
+func (client githubClient) commitStatusIsPending(ctx context.Context, sha string) (bool, error) {
+	combined, _, err := client.api.Repositories.GetCombinedStatus(
+		ctx,
+		client.owner,
+		client.repo,
+		sha,
+		nil,
+	)
+	if err != nil {
+		slog.ErrorContext(ctx, "read GitHub commit status", "commit", sha, "err", err)
+
+		return false, fmt.Errorf("read commit status on %s: %w", sha, err)
+	}
+
+	for _, status := range combined.Statuses {
+		if status.GetContext() == commitStatusContext {
+			return strings.EqualFold(status.GetState(), commitStatusPending), nil
+		}
+	}
+
+	return false, nil
+}
+
+type workflowDispatchPayload struct {
+	Ref              string            `json:"ref"`
+	Inputs           map[string]string `json:"inputs"`
+	ReturnRunDetails bool              `json:"return_run_details"`
+}
+
+func (client githubClient) dispatchWorkflow(
+	ctx context.Context,
+	workflowFile string,
+	ref string,
+	baseSHA string,
+	headSHA string,
+) (string, error) {
+	endpoint := fmt.Sprintf(
+		"repos/%s/%s/actions/workflows/%s/dispatches",
+		client.owner,
+		client.repo,
+		workflowFile,
+	)
+	payload := workflowDispatchPayload{
+		Ref: ref,
+		Inputs: map[string]string{
+			"base": baseSHA,
+			"head": headSHA,
+		},
+		ReturnRunDetails: true,
+	}
+
+	req, err := client.api.NewRequest(ctx, http.MethodPost, endpoint, payload)
+	if err != nil {
+		slog.ErrorContext(
+			ctx,
+			"prepare workflow dispatch request",
+			"workflow",
+			workflowFile,
+			"err",
+			err,
+		)
+
+		return "", fmt.Errorf("prepare dispatch for %s: %w", workflowFile, err)
+	}
+
+	var details github.WorkflowDispatchRunDetails
+	if _, err := client.api.Do(req, &details); err != nil {
+		slog.ErrorContext(
+			ctx,
+			"dispatch GitHub Actions workflow",
+			"workflow",
+			workflowFile,
+			"ref",
+			ref,
+			"err",
+			err,
+		)
+
+		return "", fmt.Errorf("dispatch workflow %s on %s: %w", workflowFile, ref, err)
+	}
+
+	return strings.TrimSpace(details.GetHTMLURL()), nil
+}
+
+func (client githubClient) hasActiveWorkflowRun(
+	ctx context.Context,
+	workflowFile string,
+	sha string,
+	excludeRunID int64,
+) (bool, error) {
+	opts := &github.ListWorkflowRunsOptions{Event: workflowDispatchEvent}
+	opts.PerPage = githubCommentsPerPage
+	runs, resp, err := client.api.Actions.ListWorkflowRunsByFileName(
+		ctx,
+		client.owner,
+		client.repo,
+		workflowFile,
+		opts,
+	)
+	if err != nil {
+		if isGitHubStatus(err, resp, http.StatusNotFound) {
+			return false, nil
+		}
+
+		slog.ErrorContext(
+			ctx,
+			"list GitHub Actions workflow runs",
+			"workflow",
+			workflowFile,
+			"commit",
+			sha,
+			"err",
+			err,
+		)
+
+		return false, fmt.Errorf("list workflow runs for %s: %w", workflowFile, err)
+	}
+
+	needle := strings.ToLower(sha)
+
+	for _, run := range runs.WorkflowRuns {
+		if run.GetID() == excludeRunID {
+			continue
+		}
+
+		if strings.EqualFold(run.GetStatus(), workflowCompletedStatus) {
+			continue
+		}
+
+		if strings.Contains(strings.ToLower(run.GetDisplayTitle()), needle) {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
+func truncateStatusDescription(description string) string {
+	runes := []rune(strings.TrimSpace(description))
+	if len(runes) <= commitStatusMaxDescription {
+		return string(runes)
+	}
+
+	return string(runes[:commitStatusMaxDescription-3]) + "..."
 }

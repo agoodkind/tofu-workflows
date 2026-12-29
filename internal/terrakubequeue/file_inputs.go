@@ -1,6 +1,7 @@
 package terrakubequeue
 
 import (
+	"errors"
 	"path"
 	"slices"
 	"strings"
@@ -37,6 +38,38 @@ const (
 	pathRootField                = "root"
 	pathWorkingDirectoryField    = "cwd"
 )
+
+var errWideFileInput = errors.New("workspace file inputs widen to a shared ancestor directory")
+
+func wideningAncestorInputs(root string, inputs, shared []string) []string {
+	cleanRoot := path.Clean(root)
+	seen := map[string]bool{}
+	var widened []string
+
+	for _, input := range inputs {
+		if input == "" || isGlobInput(input) {
+			continue
+		}
+
+		cleaned := path.Clean(input)
+		if cleaned == cleanRoot || seen[cleaned] {
+			continue
+		}
+
+		isStrictAncestor := cleaned == repoRootPath ||
+			strings.HasPrefix(cleanRoot, cleaned+repoPathSeparator)
+		if !isStrictAncestor || slices.Contains(shared, cleaned) {
+			continue
+		}
+
+		seen[cleaned] = true
+		widened = append(widened, cleaned)
+	}
+
+	slices.Sort(widened)
+
+	return widened
+}
 
 type evaluatedString struct {
 	value      string
@@ -182,6 +215,11 @@ func (w *filesetAnalyzerWalker) recordFilesetCall(call *hclsyntax.FunctionCallEx
 
 	basePath, baseOK := w.analysis.evaluator.evalPath(call.Args[0])
 	if !baseOK {
+		w.analysis.filesetInputs = append(w.analysis.filesetInputs, w.analysis.evaluator.dir)
+		if w.analysis.evaluator.root != w.analysis.evaluator.dir {
+			w.analysis.filesetInputs = append(w.analysis.filesetInputs, w.analysis.evaluator.root)
+		}
+
 		return
 	}
 
@@ -408,12 +446,72 @@ func (w *inputCollectorWalker) visitTemplateExpr(expr *hclsyntax.TemplateExpr) {
 }
 
 func (w *inputCollectorWalker) visitFunctionCallExpr(expr *hclsyntax.FunctionCallExpr) {
+	if expr.Name == formatFunctionName {
+		w.visitFormatCall(expr)
+
+		return
+	}
+
 	if expr.Name == fileSetFunctionName || !fileFunction(expr.Name) || len(expr.Args) == 0 {
 		return
 	}
 
 	if input, ok := w.analysis.evaluator.evalPath(expr.Args[0]); ok {
 		w.add(input)
+
+		return
+	}
+
+	if w.resolvedDynamicFileArg(expr.Args[0]) {
+		return
+	}
+
+	w.add(w.analysis.evaluator.dir)
+	if w.analysis.evaluator.root != w.analysis.evaluator.dir {
+		w.add(w.analysis.evaluator.root)
+	}
+}
+
+func (w *inputCollectorWalker) visitFormatCall(expr *hclsyntax.FunctionCallExpr) {
+	if w.isSuppressedFormat(expr) {
+		return
+	}
+
+	if input, ok := w.analysis.evaluator.formatPathPrefix(expr); ok {
+		w.add(input)
+	}
+}
+
+func (w *inputCollectorWalker) resolvedDynamicFileArg(expr hclsyntax.Expression) bool {
+	for {
+		switch typed := expr.(type) {
+		case *hclsyntax.ParenthesesExpr:
+			expr = typed.Expression
+		case *hclsyntax.TemplateWrapExpr:
+			expr = typed.Wrapped
+		case *hclsyntax.TemplateExpr:
+			if w.isFilesetElementTemplate(typed) {
+				return true
+			}
+
+			_, ok := w.analysis.evaluator.templatePath(typed)
+
+			return ok
+		case *hclsyntax.FunctionCallExpr:
+			if typed.Name != formatFunctionName {
+				return false
+			}
+
+			if w.isFilesetElementFormat(typed) {
+				return true
+			}
+
+			_, ok := w.analysis.evaluator.formatPathPrefix(typed)
+
+			return ok
+		default:
+			return false
+		}
 	}
 }
 
@@ -436,12 +534,44 @@ func (w *inputCollectorWalker) isSuppressedTemplate(expr *hclsyntax.TemplateExpr
 	return false
 }
 
+func (w *inputCollectorWalker) isSuppressedFormat(expr *hclsyntax.FunctionCallExpr) bool {
+	if parentLocal, ok := enclosingLocalAttr(w.stack, w.analysis.localAttrs); ok &&
+		w.analysis.suppressedLocals[parentLocal] {
+		return true
+	}
+
+	if call, inFirstArg := enclosingFirstArgCall(w.stack); inFirstArg {
+		if _, resolved := w.analysis.resolvedFilesets[call]; resolved {
+			return true
+		}
+
+		if fileFunction(call.Name) && w.isFilesetElementFormat(expr) {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (w *inputCollectorWalker) isFilesetElementTemplate(expr *hclsyntax.TemplateExpr) bool {
 	prefix, varName, found := w.analysis.evaluator.templateDynamicIdentifier(expr)
 	if !found {
 		return false
 	}
 
+	return w.isFilesetLoopVar(prefix, varName)
+}
+
+func (w *inputCollectorWalker) isFilesetElementFormat(expr *hclsyntax.FunctionCallExpr) bool {
+	prefix, varName, found := w.analysis.evaluator.formatDynamicIdentifier(expr)
+	if !found {
+		return false
+	}
+
+	return w.isFilesetLoopVar(prefix, varName)
+}
+
+func (w *inputCollectorWalker) isFilesetLoopVar(prefix, varName string) bool {
 	for _, node := range slices.Backward(w.stack) {
 		forExpr, isFor := node.(*hclsyntax.ForExpr)
 		if !isFor {
@@ -471,6 +601,10 @@ func (a *filesetAnalysis) filesetBaseForExpr(expr hclsyntax.Expression) (string,
 		if resolved, exists := a.resolvedFilesets[typed]; exists {
 			return resolved.base, true
 		}
+
+		if len(typed.Args) == singleTraversalLength && isFilesetCollectionWrapper(typed.Name) {
+			return a.filesetBaseForExpr(typed.Args[0])
+		}
 	}
 
 	if localName, ok := localTraversalName(expr); ok {
@@ -480,6 +614,13 @@ func (a *filesetAnalysis) filesetBaseForExpr(expr hclsyntax.Expression) (string,
 	}
 
 	return "", false
+}
+
+func isFilesetCollectionWrapper(name string) bool {
+	return slices.Contains(
+		[]string{"compact", "distinct", "reverse", "sort", "tolist", "toset"},
+		name,
+	)
 }
 
 func enclosingFirstArgCall(stack []hclsyntax.Node) (*hclsyntax.FunctionCallExpr, bool) {
@@ -734,6 +875,157 @@ func evalFormatString(spec string, args []evaluatedString) (evaluatedString, boo
 	}
 
 	return evaluatedString{value: builder.String(), pathRooted: pathRooted}, true
+}
+
+func (e moduleEvaluator) formatPathPrefix(call *hclsyntax.FunctionCallExpr) (string, bool) {
+	if call.Name != formatFunctionName || len(call.Args) < pathTraversalLength {
+		return "", false
+	}
+
+	spec, ok := e.evalString(call.Args[0], map[string]bool{})
+	if !ok {
+		return "", false
+	}
+
+	return evalFormatPrefix(spec.value, call.Args[1:], e)
+}
+
+func evalFormatPrefix(
+	spec string,
+	argExprs []hclsyntax.Expression,
+	evaluator moduleEvaluator,
+) (string, bool) {
+	var builder strings.Builder
+	pathRooted := false
+	argIdx := 0
+
+	for idx := 0; idx < len(spec); {
+		if spec[idx] != formatPercentByte {
+			builder.WriteByte(spec[idx])
+			idx++
+
+			continue
+		}
+
+		if idx+1 >= len(spec) {
+			return "", false
+		}
+
+		switch spec[idx+1] {
+		case formatPercentByte:
+			builder.WriteByte(formatPercentByte)
+		case formatStringVerb:
+			if argIdx >= len(argExprs) {
+				return "", false
+			}
+
+			argVal, argOK := evaluator.evalString(argExprs[argIdx], map[string]bool{})
+			if !argOK {
+				return prefixDirectory(builder.String(), pathRooted)
+			}
+
+			if builder.Len() == 0 && argVal.pathRooted {
+				pathRooted = true
+			}
+
+			builder.WriteString(argVal.value)
+			argIdx++
+		default:
+			return "", false
+		}
+
+		idx += formatVerbStep
+	}
+
+	if argIdx != len(argExprs) || !pathRooted {
+		return "", false
+	}
+
+	return path.Clean(builder.String()), true
+}
+
+func prefixDirectory(prefix string, pathRooted bool) (string, bool) {
+	if !pathRooted || prefix == "" {
+		return "", false
+	}
+
+	if !strings.HasSuffix(prefix, repoPathSeparator) {
+		prefix = path.Dir(prefix)
+	}
+
+	return path.Clean(prefix), true
+}
+
+func (e moduleEvaluator) formatDynamicIdentifier(
+	call *hclsyntax.FunctionCallExpr,
+) (string, string, bool) {
+	if call.Name != formatFunctionName || len(call.Args) < pathTraversalLength {
+		return "", "", false
+	}
+
+	spec, ok := e.evalString(call.Args[0], map[string]bool{})
+	if !ok {
+		return "", "", false
+	}
+
+	formatSpec := spec.value
+	var builder strings.Builder
+	pathRooted := false
+	argExprs := call.Args[1:]
+	argIdx := 0
+
+	for idx := 0; idx < len(formatSpec); {
+		if formatSpec[idx] != formatPercentByte {
+			builder.WriteByte(formatSpec[idx])
+			idx++
+
+			continue
+		}
+
+		if idx+1 >= len(formatSpec) {
+			return "", "", false
+		}
+
+		switch formatSpec[idx+1] {
+		case formatPercentByte:
+			builder.WriteByte(formatPercentByte)
+		case formatStringVerb:
+			if argIdx >= len(argExprs) {
+				return "", "", false
+			}
+
+			argVal, argOK := e.evalString(argExprs[argIdx], map[string]bool{})
+			if !argOK {
+				prefix := builder.String()
+				if !pathRooted ||
+					!strings.HasSuffix(prefix, repoPathSeparator) ||
+					argIdx != len(argExprs)-1 ||
+					idx+formatVerbStep != len(formatSpec) {
+					return "", "", false
+				}
+
+				varName, isIdent := singleIdentifierName(argExprs[argIdx])
+				if !isIdent {
+					return "", "", false
+				}
+
+				return path.Clean(prefix), varName, true
+			}
+
+			if builder.Len() == 0 && argVal.pathRooted {
+				pathRooted = true
+			}
+
+			builder.WriteString(argVal.value)
+			argIdx++
+		default:
+			return "", "", false
+		}
+
+		idx += formatVerbStep
+	}
+
+	return "", "", false
 }
 
 func (e moduleEvaluator) templatePath(expr *hclsyntax.TemplateExpr) (string, bool) {

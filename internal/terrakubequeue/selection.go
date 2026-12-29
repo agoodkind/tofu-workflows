@@ -63,7 +63,7 @@ func targetsAt(ctx context.Context, repo *git.Repository, sha string) ([]Target,
 		return nil, fmt.Errorf("read commit %s: %w", sha, err)
 	}
 
-	loaded, err := readEnrollmentFromCommit(ctx, commit)
+	loaded, err := readHistoricalEnrollmentFromCommit(ctx, commit)
 	if err != nil {
 		return nil, err
 	}

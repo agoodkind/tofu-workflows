@@ -26,6 +26,7 @@ const (
 	planTemplateIDEnv       = "TERRAKUBE_PLAN_TEMPLATE_ID"
 	dashboardURLEnv         = "TERRAKUBE_DASHBOARD_URL"
 	commentPREnv            = "TERRAKUBE_COMMENT_PR"
+	commitStatusEnv         = "TERRAKUBE_COMMIT_STATUS"
 	githubAuthEnv           = "GITHUB_TOKEN"
 	ghAuthEnv               = "GH_TOKEN"
 	githubAPIURLEnv         = "GITHUB_API_URL"

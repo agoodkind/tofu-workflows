@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 	git "github.com/go-git/go-git/v5"
@@ -14,14 +15,18 @@ import (
 )
 
 const (
-	prCommentFormat = "pr-%d"
+	prCommentFormat   = "pr-%d"
+	allowDestroyLabel = "allow-destroy"
 )
 
 var (
-	errMissingBranch      = errors.New("pull request head branch is required")
-	errInvalidPRNumber    = errors.New("pull request number must be a positive integer")
-	errMissingWait        = errors.New("polling wait function is required")
-	errTerrakubeRunFailed = errors.New("one or more Terrakube runs did not succeed")
+	errMissingBranch          = errors.New("pull request head branch is required")
+	errInvalidPRNumber        = errors.New("pull request number must be a positive integer")
+	errMissingWait            = errors.New("polling wait function is required")
+	errTerrakubeRunFailed     = errors.New("one or more Terrakube runs did not succeed")
+	errDestructivePlanBlocked = errors.New(
+		"plan destroys resources without the allow-destroy label",
+	)
 )
 
 // PlanRequest specifies the checkout and pull request metadata needed to run
@@ -161,7 +166,7 @@ func (service Service) finishEmptyPRPlan(
 		return nil
 	}
 
-	return comment.publish(ctx, emptyBody)
+	return comment.publish(ctx, []string{emptyBody})
 }
 
 func validatePlanRequest(request PlanRequest) (string, string, string, error) {
@@ -274,9 +279,18 @@ func findAffectedPRTargets(
 		return nil, err
 	}
 
+	headTree, err := commitTree(repo, headSHA)
+	if err != nil {
+		return nil, err
+	}
+
 	var affected []Target
 
 	for _, entry := range targets {
+		if err := validateTargetInputs(ctx, headTree, entry); err != nil {
+			return nil, err
+		}
+
 		source := gitSource{Directory: checkout, Root: entry.Root, Shared: entry.Shared}
 		changed, err := source.affectedInRepository(ctx, repo, diffBase, headSHA)
 		if err != nil {
@@ -539,7 +553,8 @@ func (service Service) publishAndFinishPRPlans(
 	jobs []trackedJob,
 ) error {
 	polling := jobPolling{
-		wait: service.deps.WaitPlan,
+		wait:  service.deps.WaitPlan,
+		plans: jobs,
 		progress: func() error {
 			return comment.progress(ctx, cfg, headSHA, jobs)
 		},
@@ -555,57 +570,37 @@ func (service Service) publishAndFinishPRPlans(
 		return err
 	}
 
-	for index := range jobs {
-		api := service.planAPIClient(cfg, jobs[index].workspaceID)
-
-		cleaned, err := fetchPlanStepOutput(ctx, api, jobs[index].jobID)
-		if err != nil {
-			slog.ErrorContext(
-				ctx,
-				"fetch plan output",
-				"workspace",
-				jobs[index].workspaceName,
-				"job",
-				jobs[index].jobID,
-				"err",
-				err,
-			)
-
-			return fmt.Errorf(
-				"fetch plan output for %s (job %s): %w",
-				jobs[index].workspaceName,
-				jobs[index].jobID,
-				err,
-			)
-		}
-
-		jobs[index].counts = extractPlanCounts(jobs[index].status, cleaned)
-		jobs[index].output = trimPlanOutput(cleaned)
-	}
-
 	result := failedJobsError(ctx, jobs)
 	heading := planCommentHeading
 	if result != nil {
 		if link := service.deps.Environment("TERRAKUBE_PLAN_RUN_URL"); link != "" {
 			heading += " [❌ Plan failed](" + link + ")"
 		}
+	} else {
+		destroyErr, blocked := destructiveJobsError(ctx, comment, jobs)
+		if blocked {
+			result = destroyErr
+		} else if destroyErr != nil {
+			return destroyErr
+		}
 	}
 
-	finalBody := renderJobComment(
-		planCommentMarker,
+	pages := renderPlanResults(
 		heading,
-		runKindPlan,
 		headSHA,
-		cfg.dashboardURL,
-		cfg.organization,
+		cfg,
 		jobs,
-		true,
+		errors.Is(result, errDestructivePlanBlocked),
 	)
-	if err := writeStepSummary(ctx, service.deps.Environment, finalBody); err != nil {
+	if err := writeStepSummary(
+		ctx,
+		service.deps.Environment,
+		strings.Join(pages, "\n"),
+	); err != nil {
 		return err
 	}
 
-	if err := comment.publish(ctx, finalBody); err != nil {
+	if err := comment.publish(ctx, pages); err != nil {
 		return err
 	}
 
@@ -613,8 +608,9 @@ func (service Service) publishAndFinishPRPlans(
 }
 
 type jobPolling struct {
-	wait     func(context.Context) error
-	progress func() error
+	plans, applies []trackedJob
+	wait           func(context.Context) error
+	progress       func() error
 }
 
 func (service Service) pollTrackedJobs(
@@ -625,12 +621,17 @@ func (service Service) pollTrackedJobs(
 	polling jobPolling,
 ) error {
 	streamer := newJobStreamer(service.deps.Output)
+	started := time.Now()
 	streamer.announceJobs(baseClient.Organization, dashboardURL, jobs)
 	streamer.flushInitialJobs(ctx, baseClient, jobs)
 
 	for {
 		pendingCount, err := countPendingJobs(ctx, jobs)
 		if err != nil {
+			return err
+		}
+
+		if err := polling.refresh(ctx, baseClient, streamer, jobs); err != nil {
 			return err
 		}
 
@@ -657,6 +658,8 @@ func (service Service) pollTrackedJobs(
 		if err := service.pollActiveJobsOnce(ctx, baseClient, jobs, streamer); err != nil {
 			return err
 		}
+
+		streamer.reportWaiting(jobs, time.Since(started))
 	}
 }
 
@@ -764,4 +767,46 @@ func failedJobsError(ctx context.Context, jobs []trackedJob) error {
 	)
 
 	return fmt.Errorf("%w: %s", errTerrakubeRunFailed, summary)
+}
+
+func destructiveJobsError(
+	ctx context.Context,
+	comment *planComment,
+	jobs []trackedJob,
+) (error, bool) {
+	var destructive []string
+
+	for _, job := range jobs {
+		if job.counts.hasCounts && job.counts.destroy > 0 {
+			destructive = append(
+				destructive,
+				fmt.Sprintf("%s (-%d)", job.workspaceName, job.counts.destroy),
+			)
+		}
+	}
+
+	if len(destructive) == 0 {
+		return nil, false
+	}
+
+	allowed, err := comment.github.hasLabel(ctx, comment.prNumber, allowDestroyLabel)
+	if err != nil {
+		return err, false
+	}
+
+	if allowed {
+		return nil, false
+	}
+
+	summary := strings.Join(destructive, ", ")
+	slog.WarnContext(
+		ctx,
+		"Terrakube plan destroys resources without allow-destroy label",
+		"workspaces",
+		summary,
+		"err",
+		errDestructivePlanBlocked,
+	)
+
+	return fmt.Errorf("%w: %s", errDestructivePlanBlocked, summary), true
 }

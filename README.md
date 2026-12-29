@@ -1,10 +1,12 @@
 # Tofu Workflows
 
-`tofu-workflows` provides OpenTofu workspace validation, Terrakube deployment queue automation, and release manifest updates under a single command-line tool and five GitHub Actions composite actions.
+`tofu-workflows` provides OpenTofu workspace validation, Terrakube deployment queue automation, and release manifest updates through a single command-line tool and GitHub Actions composite actions.
+
+The [setup action](actions/setup-tofu-workflows/action.yml) installs the latest stable CLI release for Linux or macOS on x64 or Arm64 with the [go-makefile installer](https://github.com/agoodkind/go-makefile/blob/main/docs/installer/overview.md). The installer verifies the archive checksum and Sigstore bundle, and the action caches the installed binary by release tag, operating system, and architecture. Pinning a consumer action revision does not pin the installer or CLI.
 
 ## Validate workspaces with the composite action
 
-The [workspace validation action](actions/tofu-validate/action.yml) installs the Go toolchain declared in [go.mod](go.mod) and runs `tofu-workflows workspace validate` across discovered OpenTofu workspaces.
+The [workspace validation action](actions/tofu-validate/action.yml) runs `tofu-workflows workspace validate` across discovered OpenTofu workspaces.
 
 ```yaml
 permissions:
@@ -42,7 +44,7 @@ Validation action inputs:
 
 ## Queue deployments with the composite action
 
-The [Terrakube queue action](actions/terrakube-queue/action.yml) installs the Go toolchain declared in [go.mod](go.mod) and runs `tofu-workflows queue submit` against a checked-out configuration repository. Caller jobs require `id-token: write` permission so the CLI can request a GitHub OIDC token for the `terrakube-deploy` audience.
+The [Terrakube queue action](actions/terrakube-queue/action.yml) runs `tofu-workflows queue submit` against a checked-out configuration repository. Caller jobs require `id-token: write` permission so the CLI can request a GitHub OIDC token for the `terrakube-deploy` audience.
 
 ```yaml
 permissions:
@@ -74,7 +76,7 @@ Queue action inputs:
 
 ## Plan pull requests with the composite action
 
-The [Terrakube plan action](actions/terrakube-plan/action.yml) runs `tofu-workflows queue plan` and updates one comment per pull request. Caller jobs require `id-token: write` permission for the `terrakube-plan` OIDC audience and `pull-requests: write` permission to update the sticky plan comment.
+The [Terrakube plan action](actions/terrakube-plan/action.yml) runs `tofu-workflows queue plan` and updates the plan comment on each pull request. Caller jobs require `id-token: write` permission for the `terrakube-plan` OIDC audience and `pull-requests: write` permission to update the sticky plan comment. Each run claims the comment when it starts. Configure a concurrency group to cancel the previous run for that pull request.
 
 ```yaml
 permissions:
@@ -82,21 +84,24 @@ permissions:
   id-token: write
   pull-requests: write
 
+concurrency:
+  group: terrakube-plan-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   plan:
     runs-on: ubuntu-24.04
     steps:
       - uses: agoodkind/tofu-workflows/actions/terrakube-plan@REVIEWED_COMMIT_SHA
-        with:
-          checkout: 'true'
 ```
 
-With `checkout: 'true'`, the action posts **Preparing plan** before checkout and Go setup. It shows **Planning in progress** only while Terrakube reports a running job. If the commit affects zero enrolled workspaces, the action reports that result in the same comment.
+The action posts a preparation message before it checks out the pull request history and sets up the CLI. The summary table shows each workspace's status, change counts, and run link. Expand a workspace below the table to review field changes or failure details. If the commit affects zero enrolled workspaces, the action reports that result in the plan comment.
+
+When the plan exceeds one comment, follow the link at the bottom to read the next part. Each rerun updates the existing comments and removes any parts the new plan no longer needs.
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `checkout` | `'false'` | Set to `'true'` to post early progress and check out the full history under the workspace. Otherwise, the caller must check out the repository first. |
-| `path` | `.` | Checkout path relative to `GITHUB_WORKSPACE` or an absolute path |
+| `path` | `.` | Checkout path relative to `GITHUB_WORKSPACE` |
 | `github-token` | `${{ github.token }}` | GitHub token used to read and update pull request comments |
 
 ## Publish from an application repository
@@ -123,7 +128,7 @@ jobs:
 
 ## Update release manifests with the composite action
 
-The [Terrakube release action](actions/terrakube-release/action.yml) installs the Go toolchain declared in [go.mod](go.mod) and runs `tofu-workflows release update` against a checked-out configuration repository. It reads `.github/terrakube/enrollments.json` from `origin/<branch>`, matches enabled deployments for `source-repository` that configure `release_manifest` and `release_mode`, and updates each manifest through the GitHub API either directly on `<branch>` or via a `release/<deployment>` pull request.
+The [Terrakube release action](actions/terrakube-release/action.yml) runs `tofu-workflows release update` against a checked-out configuration repository. It reads `.github/terrakube/enrollments.json` from `origin/<branch>`, matches enabled deployments for `source-repository` that configure `release_manifest` and `release_mode`, and updates each manifest through the GitHub API either directly on `<branch>` or via a `release/<deployment>` pull request.
 
 ```yaml
 permissions:
@@ -180,6 +185,8 @@ The command reads `GH_TOKEN` before `GITHUB_TOKEN` when authenticating GitHub re
 ## Queue commands
 
 For each commit on main, `queue submit` compares its enrollment file with its first parent's file. Enabling a workspace starts an apply even when the workspace files did not change. For other workspaces, the queue checks the roots and shared inputs from that commit. Current main supplies the API settings and must still enable the same workspace ID at the same root.
+
+Within a workspace or local module directory, edits to OpenTofu files (`.tf`, `.tf.json`, `.tofu`, `.tofu.json`, `.tfvars`, `.tfvars.json`, and `.terraform.lock.hcl`) always select that workspace. Non-OpenTofu files select a workspace only when its configuration references them through file functions, rooted path expressions, `shared_inputs`, or an unresolved dynamic file path inside that module.
 
 The `queue` command exposes five verb subcommands for GitHub Actions workflows and local tooling.
 

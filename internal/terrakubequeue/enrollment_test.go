@@ -19,6 +19,7 @@ func TestEnrollmentRejectsOverlappingDeploymentAuthority(t *testing.T) {
 			Environment: "terrakube-" + name,
 			Enabled:     &enabled,
 			Shared:      []string{"common"},
+			DependsOn:   []string{},
 		}
 	}
 	first := makeTarget("first")
@@ -90,6 +91,7 @@ func TestEnrollmentAcceptsDirectWorkspaceIDWithoutPromotionBranch(t *testing.T) 
 						WorkspaceID: firstID,
 						Enabled:     &enabled,
 						Shared:      []string{},
+						DependsOn:   []string{},
 					},
 					{
 						Name:        "beta",
@@ -97,6 +99,7 @@ func TestEnrollmentAcceptsDirectWorkspaceIDWithoutPromotionBranch(t *testing.T) 
 						WorkspaceID: secondID,
 						Enabled:     &enabled,
 						Shared:      []string{},
+						DependsOn:   []string{},
 					},
 				},
 			},
@@ -131,7 +134,7 @@ func TestEnrollmentTerrakubeConfigValidation(t *testing.T) {
 		`","dashboard_url":"https://dashboard.example.invalid","plan_template_id":"` +
 		validPlanTemplateID +
 		`"},"apps":[{"name":"configs","repository":"org/configs","deployments":[{"name":"alpha","root":"opentofu/alpha","workspace_id":"` +
-		validWorkspaceID + `","enabled":true,"shared_inputs":[]}]}]}`
+		validWorkspaceID + `","enabled":true,"shared_inputs":[],"depends_on":[]}]}]}`
 
 	var decoded registry
 	issues, decodeErr := strictjson.UnmarshalStrict([]byte(rawValid), &decoded)
@@ -167,6 +170,7 @@ func TestEnrollmentTerrakubeConfigValidation(t *testing.T) {
 							WorkspaceID: validWorkspaceID,
 							Enabled:     &enabled,
 							Shared:      []string{},
+							DependsOn:   []string{},
 						},
 					},
 				},
@@ -341,9 +345,9 @@ func TestEnrollmentReleaseManifestValidation(t *testing.T) {
 
 	rawValid := `{"version":1,"apps":[{"name":"service","repository":"org/service","deployments":[` +
 		`{"name":"service-qa","root":"opentofu/service/qa","workspace_id":"` + firstID +
-		`","enabled":true,"shared_inputs":[],"release_manifest":"opentofu/service/qa/release.json","release_mode":"direct"},` +
+		`","enabled":true,"shared_inputs":[],"depends_on":[],"release_manifest":"opentofu/service/qa/release.json","release_mode":"direct"},` +
 		`{"name":"service-prod","root":"opentofu/service/prod","workspace_id":"` + secondID +
-		`","enabled":true,"shared_inputs":[],"release_manifest":"opentofu/service/prod/manifests/release.json","release_mode":"pull-request"}` +
+		`","enabled":true,"shared_inputs":[],"depends_on":[],"release_manifest":"opentofu/service/prod/manifests/release.json","release_mode":"pull-request"}` +
 		`]}]}`
 
 	var decoded registry
@@ -427,6 +431,7 @@ func TestEnrollmentReleaseManifestValidation(t *testing.T) {
 									WorkspaceID:     firstID,
 									Enabled:         &enabled,
 									Shared:          []string{},
+									DependsOn:       []string{},
 									ReleaseManifest: tc.manifest,
 									ReleaseMode:     tc.mode,
 								},
@@ -441,4 +446,172 @@ func TestEnrollmentReleaseManifestValidation(t *testing.T) {
 			},
 		)
 	}
+}
+
+func TestRegistryValidatesDependsOnGraph(t *testing.T) {
+	enabled := true
+	alphaID := "11111111-1111-4000-8000-111111111111"
+	betaID := "22222222-2222-4000-8000-222222222222"
+	gammaID := "33333333-3333-4000-8000-333333333333"
+
+	t.Run(
+		"accepts acyclic dependency chain",
+		func(t *testing.T) {
+			catalog := registry{
+				Version: 1,
+				Apps: []application{
+					{
+						Name:       "configs",
+						Repository: "org/configs",
+						Deployments: []Target{
+							{
+								Name:        "alpha",
+								Root:        "opentofu/alpha",
+								WorkspaceID: alphaID,
+								Enabled:     &enabled,
+								Shared:      []string{},
+								DependsOn:   []string{},
+							},
+							{
+								Name:        "beta",
+								Root:        "opentofu/beta",
+								WorkspaceID: betaID,
+								Enabled:     &enabled,
+								Shared:      []string{},
+								DependsOn:   []string{"alpha"},
+							},
+							{
+								Name:        "gamma",
+								Root:        "opentofu/gamma",
+								WorkspaceID: gammaID,
+								Enabled:     &enabled,
+								Shared:      []string{},
+								DependsOn:   []string{"alpha", "beta"},
+							},
+						},
+					},
+				},
+			}
+
+			targets, err := catalog.targets()
+			if err != nil {
+				t.Fatalf("expected valid DAG, got %v", err)
+			}
+
+			if len(targets) != 3 {
+				t.Fatalf("got %d targets, want 3", len(targets))
+			}
+		},
+	)
+
+	for _, tc := range []struct {
+		name      string
+		alphaDeps []string
+		betaDeps  []string
+		gammaDeps []string
+	}{
+		{
+			name:     "unknown dependency",
+			betaDeps: []string{"missing-workspace"},
+		},
+		{
+			name:     "duplicate dependency",
+			betaDeps: []string{"alpha", "alpha"},
+		},
+		{
+			name:      "self dependency",
+			alphaDeps: []string{"alpha"},
+		},
+		{
+			name:      "two-node cycle",
+			alphaDeps: []string{"beta"},
+			betaDeps:  []string{"alpha"},
+		},
+		{
+			name:      "three-node cycle",
+			alphaDeps: []string{"gamma"},
+			betaDeps:  []string{"alpha"},
+			gammaDeps: []string{"beta"},
+		},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				catalog := registry{
+					Version: 1,
+					Apps: []application{
+						{
+							Name:       "configs",
+							Repository: "org/configs",
+							Deployments: []Target{
+								{
+									Name:        "alpha",
+									Root:        "opentofu/alpha",
+									WorkspaceID: alphaID,
+									Enabled:     &enabled,
+									Shared:      []string{},
+									DependsOn:   nonNilSlice(tc.alphaDeps),
+								},
+								{
+									Name:        "beta",
+									Root:        "opentofu/beta",
+									WorkspaceID: betaID,
+									Enabled:     &enabled,
+									Shared:      []string{},
+									DependsOn:   nonNilSlice(tc.betaDeps),
+								},
+								{
+									Name:        "gamma",
+									Root:        "opentofu/gamma",
+									WorkspaceID: gammaID,
+									Enabled:     &enabled,
+									Shared:      []string{},
+									DependsOn:   nonNilSlice(tc.gammaDeps),
+								},
+							},
+						},
+					},
+				}
+
+				if _, err := catalog.targets(); !errors.Is(err, errRegistry) {
+					t.Fatalf("expected invalid enrollment error for %s, got %v", tc.name, err)
+				}
+			},
+		)
+	}
+
+	t.Run(
+		"requires depends_on on current enrollments but allows omitted depends_on in history",
+		func(t *testing.T) {
+			catalog := registry{
+				Version: 1,
+				Apps: []application{
+					{
+						Name:       "configs",
+						Repository: "org/configs",
+						Deployments: []Target{
+							{
+								Name:        "alpha",
+								Root:        "opentofu/alpha",
+								WorkspaceID: alphaID,
+								Enabled:     &enabled,
+								Shared:      []string{},
+							},
+						},
+					},
+				},
+			}
+
+			if _, err := catalog.targets(); !errors.Is(err, errRegistry) {
+				t.Fatalf("expected missing depends_on to fail targets(), got %v", err)
+			}
+
+			if _, err := catalog.parseTargets(false); err != nil {
+				t.Fatalf(
+					"expected missing depends_on to pass historical parseTargets(false), got %v",
+					err,
+				)
+			}
+		},
+	)
 }

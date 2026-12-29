@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 )
@@ -19,6 +20,7 @@ const (
 	streamNewline        = "\n"
 	streamStatusFormat   = "[%s] Run #%s status: %s"
 	streamStatusURLTrail = " (%s)"
+	streamWaitFormat     = "Waiting %dm for Terrakube to start %d %s.\n"
 	streamStepHeaderFmt  = "==> [%s] Run #%s - %s\n"
 )
 
@@ -26,12 +28,17 @@ type jobStreamer struct {
 	writer     io.Writer
 	offsets    map[string]int
 	lastHeader string
+	lastMinute int
+	steps      map[string][]jobStep
+	finished   map[string]string
 }
 
 func newJobStreamer(writer io.Writer) *jobStreamer {
 	return &jobStreamer{
-		writer:  writer,
-		offsets: map[string]int{},
+		writer:   writer,
+		steps:    make(map[string][]jobStep),
+		finished: make(map[string]string),
+		offsets:  map[string]int{},
 	}
 }
 
@@ -55,15 +62,38 @@ func (streamer *jobStreamer) announceJobs(orgID, dashboardURL string, jobs []tra
 	}
 }
 
+func (streamer *jobStreamer) reportWaiting(jobs []trackedJob, elapsed time.Duration) {
+	minutes := int(elapsed / time.Minute)
+	if streamer.writer == nil || minutes <= streamer.lastMinute {
+		return
+	}
+
+	streamer.lastMinute = minutes
+	waiting := 0
+
+	for _, job := range jobs {
+		if job.status == reconcile.StatusPending || job.status == reconcile.StatusQueue {
+			waiting++
+		}
+	}
+
+	if waiting == 0 {
+		return
+	}
+
+	label := "workspaces"
+	if waiting == 1 {
+		label = "workspace"
+	}
+
+	streamer.write(fmt.Sprintf(streamWaitFormat, minutes, waiting, label))
+}
+
 func (streamer *jobStreamer) flushInitialJobs(
 	ctx context.Context,
 	baseClient apiClient,
 	jobs []trackedJob,
 ) {
-	if streamer.writer == nil {
-		return
-	}
-
 	for _, job := range jobs {
 		if job.status != reconcile.StatusRunning && !isTerminalStatus(job.status) {
 			continue
@@ -81,11 +111,7 @@ func (streamer *jobStreamer) onJobPolled(
 	job trackedJob,
 	prevStatus reconcile.Status,
 ) {
-	if streamer.writer == nil {
-		return
-	}
-
-	if job.status != prevStatus {
+	if streamer.writer != nil && job.status != prevStatus {
 		streamer.write(
 			fmt.Sprintf(
 				streamStatusFormat,
@@ -105,10 +131,7 @@ func (streamer *jobStreamer) flushJobSteps(
 	job trackedJob,
 	jobTerminal bool,
 ) {
-	if streamer.writer == nil {
-		return
-	}
-
+	delete(streamer.steps, job.jobID)
 	steps, err := client.listJobSteps(ctx, job.jobID)
 	if err != nil {
 		slog.DebugContext(
@@ -122,6 +145,11 @@ func (streamer *jobStreamer) flushJobSteps(
 			err,
 		)
 
+		return
+	}
+
+	streamer.steps[job.jobID] = steps
+	if streamer.writer == nil {
 		return
 	}
 
@@ -142,6 +170,11 @@ func (streamer *jobStreamer) flushStepOutput(
 	step jobStep,
 	jobTerminal bool,
 ) {
+	key := job.jobID + stepKeySeparator + step.ID
+	if _, ok := streamer.finished[key]; ok {
+		return
+	}
+
 	raw, err := client.readStepOutput(ctx, job.jobID, step.ID)
 	if err != nil {
 		slog.DebugContext(
@@ -160,7 +193,10 @@ func (streamer *jobStreamer) flushStepOutput(
 		return
 	}
 
-	key := job.jobID + stepKeySeparator + step.ID
+	if isStepDone(step, jobTerminal) && raw != "" {
+		streamer.finished[key] = stripANSI(raw)
+	}
+
 	offset := streamer.offsets[key]
 	end := stepFlushEnd(raw, isStepDone(step, jobTerminal))
 	if end <= offset {

@@ -26,9 +26,12 @@ const (
 	affectedUsage           = affectedCommandName + " <checkout> <root> <base> <head>"
 	submitCommandName       = "submit"
 	submitUsage             = submitCommandName + " [<checkout> <base> <head>]"
+	dispatchCommandName     = "dispatch"
+	dispatchUsage           = dispatchCommandName + " [<checkout> <base> <head>]"
 	planCommandName         = "plan"
 	planUsage               = planCommandName + " [<checkout> <base> <head> <branch> <pr-number>]"
 	commentPRFlagName       = "comment-pr"
+	commitStatusFlagName    = "commit-status"
 	reservedHelpCommandName = "_help"
 	matrixDeployMode        = "deploy"
 	matrixPreviewMode       = "preview"
@@ -44,6 +47,7 @@ const (
 	githubSHAEnv            = "GITHUB_SHA"
 	currentDirectoryPath    = "."
 	pushEventName           = "push"
+	workflowDispatchEvent   = "workflow_dispatch"
 	pullRequestEventName    = "pull_request"
 	zeroCommitSHA           = "0000000000000000000000000000000000000000"
 )
@@ -55,6 +59,9 @@ var (
 	errSubmitArgs = errors.New(
 		"submit accepts either 0 arguments or <checkout> <base> <head>",
 	)
+	errDispatchArgs = errors.New(
+		"dispatch accepts either 0 arguments or <checkout> <base> <head>",
+	)
 	errPlanArgs = errors.New(
 		"plan accepts either 0 arguments or <checkout> <base> <head> <branch> <pr-number>",
 	)
@@ -64,11 +71,15 @@ var (
 	)
 	errUnsupportedEvent = errors.New("unsupported " + githubEventNameEnv)
 	errMissingEventPath = errors.New(
-		githubEventPathEnv + " is required for " + pushEventName + " and " +
+		githubEventPathEnv + " is required for " + pushEventName + ", " +
+			workflowDispatchEvent + ", and " +
 			pullRequestEventName + " events",
 	)
 	errMissingCommit = errors.New(
 		"could not determine commit SHA from GitHub Actions environment",
+	)
+	errMissingDispatchInputs = errors.New(
+		"workflow_dispatch payload must include non-empty base and head commit inputs",
 	)
 	errMissingPullRequest = errors.New(
 		"pull_request payload must include number, base.sha, head.sha, and head.ref",
@@ -76,8 +87,12 @@ var (
 )
 
 type githubEventPayload struct {
-	Before      string `json:"before"`
-	After       string `json:"after"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+	Inputs struct {
+		Base string `json:"base"`
+		Head string `json:"head"`
+	} `json:"inputs"`
 	PullRequest struct {
 		Number int `json:"number"`
 		Base   struct {
@@ -100,6 +115,7 @@ type Operations interface {
 	) ([]terrakubequeue.Target, error)
 	Affected(ctx context.Context, checkout, root, base, head string) (bool, error)
 	Submit(ctx context.Context, checkout, base, head string) error
+	Dispatch(ctx context.Context, checkout, base, head string) error
 	Plan(ctx context.Context, request terrakubequeue.PlanRequest) error
 }
 
@@ -141,6 +157,7 @@ func New(operations Operations) *cobra.Command {
 		matrixCommand(operations),
 		affectedCommand(operations),
 		submitCommand(operations),
+		dispatchCommand(operations),
 		planCommand(operations),
 	)
 
@@ -236,6 +253,7 @@ func affectedCommand(operations Operations) *cobra.Command {
 
 func submitCommand(operations Operations) *cobra.Command {
 	var commentPR bool
+	var commitStatus bool
 
 	cmd := &cobra.Command{
 		Use:                   submitUsage,
@@ -253,6 +271,10 @@ func submitCommand(operations Operations) *cobra.Command {
 			ctx := cmd.Context()
 			if cmd.Flags().Changed(commentPRFlagName) {
 				ctx = terrakubequeue.WithCommentPR(ctx, commentPR)
+			}
+
+			if cmd.Flags().Changed(commitStatusFlagName) {
+				ctx = terrakubequeue.WithCommitStatus(ctx, commitStatus)
 			}
 
 			if err := operations.Submit(ctx, checkout, base, head); err != nil {
@@ -280,8 +302,88 @@ func submitCommand(operations Operations) *cobra.Command {
 		false,
 		"Wait for submitted apply jobs and post results on merged pull requests",
 	)
+	cmd.Flags().BoolVar(
+		&commitStatus,
+		commitStatusFlagName,
+		false,
+		"Publish GitHub Commit Status updates for each processed commit",
+	)
 
 	return cmd
+}
+
+func dispatchCommand(operations Operations) *cobra.Command {
+	return &cobra.Command{
+		Use:                   dispatchUsage,
+		Short:                 "Dispatch one Terrakube apply workflow run per pushed commit",
+		Args:                  validateDispatchArgs,
+		DisableFlagsInUseLine: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			checkout, base, head, err := resolveDispatchInputs(cmd.Context(), args)
+			if err != nil {
+				slog.ErrorContext(cmd.Context(), "resolve dispatch inputs", "err", err)
+
+				return err
+			}
+
+			if err := operations.Dispatch(cmd.Context(), checkout, base, head); err != nil {
+				slog.ErrorContext(
+					cmd.Context(),
+					"dispatch Terrakube apply runs",
+					"base",
+					base,
+					"head",
+					head,
+					"err",
+					err,
+				)
+
+				return fmt.Errorf("dispatch %s..%s: %w", base, head, err)
+			}
+
+			return nil
+		},
+	}
+}
+
+func validateDispatchArgs(_ *cobra.Command, args []string) error {
+	if len(args) != 0 && len(args) != submitArgCount {
+		return errDispatchArgs
+	}
+
+	return nil
+}
+
+func resolveDispatchInputs(ctx context.Context, args []string) (string, string, string, error) {
+	if len(args) == submitArgCount {
+		return args[0], args[1], args[2], nil
+	}
+
+	checkout, err := resolveCheckoutDir(os.Getenv)
+	if err != nil {
+		return "", "", "", err
+	}
+
+	eventName := strings.TrimSpace(os.Getenv(githubEventNameEnv))
+	if eventName != pushEventName {
+		slog.ErrorContext(
+			ctx,
+			"unsupported GitHub Actions event for dispatch",
+			"event",
+			eventName,
+			"err",
+			errUnsupportedEvent,
+		)
+
+		return "", "", "", fmt.Errorf("%w: %q", errUnsupportedEvent, eventName)
+	}
+
+	base, head, err := resolvePushRange(ctx, os.Getenv)
+	if err != nil {
+		return "", "", "", err
+	}
+
+	return checkout, base, head, nil
 }
 
 func planCommand(operations Operations) *cobra.Command {
@@ -455,7 +557,12 @@ func resolveCheckoutDir(getenv func(string) string) (string, error) {
 
 func resolveCommitRange(ctx context.Context, getenv func(string) string) (string, string, error) {
 	eventName := strings.TrimSpace(getenv(githubEventNameEnv))
-	if eventName != pushEventName {
+	switch eventName {
+	case pushEventName:
+		return resolvePushRange(ctx, getenv)
+	case workflowDispatchEvent:
+		return resolveWorkflowDispatchRange(ctx, getenv)
+	default:
 		slog.ErrorContext(
 			ctx,
 			"unsupported GitHub Actions event",
@@ -467,8 +574,29 @@ func resolveCommitRange(ctx context.Context, getenv func(string) string) (string
 
 		return "", "", fmt.Errorf("%w: %q", errUnsupportedEvent, eventName)
 	}
+}
 
-	return resolvePushRange(ctx, getenv)
+func resolveWorkflowDispatchRange(
+	ctx context.Context,
+	getenv func(string) string,
+) (string, string, error) {
+	eventPath := strings.TrimSpace(getenv(githubEventPathEnv))
+	if eventPath == "" {
+		return "", "", errMissingEventPath
+	}
+
+	payload, err := readGitHubEvent(ctx, eventPath)
+	if err != nil {
+		return "", "", err
+	}
+
+	base := strings.TrimSpace(payload.Inputs.Base)
+	head := strings.TrimSpace(payload.Inputs.Head)
+	if base == "" || head == "" {
+		return "", "", errMissingDispatchInputs
+	}
+
+	return base, head, nil
 }
 
 func resolvePushRange(ctx context.Context, getenv func(string) string) (string, string, error) {

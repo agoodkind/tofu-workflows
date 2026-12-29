@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
-
-	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 )
 
 const (
@@ -28,7 +26,7 @@ type planComment struct {
 	id       int64
 	owner    string
 	previous bool
-	lastBody string
+	series   commentSeries
 }
 
 func (service Service) findPlanComment(
@@ -89,16 +87,16 @@ func (comment *planComment) checkOwner(ctx context.Context) error {
 	return nil
 }
 
-func (comment *planComment) publish(ctx context.Context, body string) error {
-	if body == comment.lastBody {
-		return nil
-	}
-
-	if err := comment.checkOwner(ctx); err != nil {
-		return err
-	}
-
-	commentID, err := comment.github.upsertStickyComment(ctx, comment.prNumber, comment.id, body)
+func (comment *planComment) publish(ctx context.Context, pages []string) error {
+	commentID, err := comment.series.publish(
+		ctx,
+		comment.github,
+		comment.prNumber,
+		comment.id,
+		planCommentMarker,
+		pages,
+		comment.checkOwner,
+	)
 	if err != nil {
 		slog.ErrorContext(ctx, "publish plan comment", "pr", comment.prNumber, "err", err)
 
@@ -106,7 +104,6 @@ func (comment *planComment) publish(ctx context.Context, body string) error {
 	}
 
 	comment.id = commentID
-	comment.lastBody = body
 
 	return nil
 }
@@ -122,7 +119,7 @@ func (comment *planComment) progress(
 		marker += "\n" + comment.owner
 	}
 
-	body := renderJobComment(
+	pages := renderJobComment(
 		marker,
 		planCommentHeading,
 		runKindPlan,
@@ -130,28 +127,10 @@ func (comment *planComment) progress(
 		cfg.dashboardURL,
 		cfg.organization,
 		jobs,
-		false,
 	)
 
-	return comment.publish(ctx, body)
-}
+	comment.series.deferCleanup = true
+	defer func() { comment.series.deferCleanup = false }()
 
-func planStatus(jobs []trackedJob) string {
-	var status string
-
-	for _, job := range jobs {
-		if job.status == reconcile.StatusRunning {
-			return "🔄 Planning in progress"
-		}
-
-		if job.status == reconcile.StatusWaitingApproval {
-			status = "⏸️ Waiting for approval"
-		}
-
-		if status == "" && isActiveStatus(job.status) {
-			status = "⏳ Plan queued"
-		}
-	}
-
-	return status
+	return comment.publish(ctx, pages)
 }
