@@ -59,8 +59,18 @@ func TestSubmitReportsStateFailure(t *testing.T) {
 	const notice = "The state write failed (HTTP 403 Forbidden). " +
 		"Verify remote state against live resources before retrying."
 	line := "beta (job 301: failed) " + notice
-	if !strings.HasSuffix(err.Error(), line) {
+	workspaceURL := testDashboardURL + "/organizations/" + submitTestOrgID +
+		"/workspaces/" + submitTestBetaWSID
+	if !strings.Contains(err.Error(), line) || !strings.Contains(err.Error(), workspaceURL) {
 		t.Fatalf("unexpected failure summary: %v", err)
+	}
+
+	if !strings.Contains(out.String(), workspaceURL) {
+		t.Fatalf(
+			"expected failed apply output to include workspace URL %q, got %q",
+			workspaceURL,
+			out.String(),
+		)
 	}
 
 	link := testDashboardURL + "/organizations/" + submitTestOrgID +

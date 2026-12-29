@@ -83,28 +83,60 @@ func (server *fakeTerrakubeServer) roundTrip(req *http.Request) (*http.Response,
 
 	if req.Method == http.MethodGet && path == jobAPIPath {
 		filter := req.URL.Query().Get(jobFilterParameter)
-		if jobID, ok := server.existing[filter]; ok {
-			parts := strings.Split(filter, ";")
+		var reqWS, reqComments, reqTemplate string
+
+		for _, part := range strings.Split(filter, ";") {
+			switch {
+			case strings.HasPrefix(part, "workspace.id=="):
+				reqWS = strings.TrimPrefix(part, "workspace.id==")
+			case strings.HasPrefix(part, "comments=="):
+				reqComments = strings.TrimPrefix(part, "comments==")
+			case strings.HasPrefix(part, "templateReference=="):
+				reqTemplate = strings.TrimPrefix(part, "templateReference==")
+			}
+		}
+
+		var items []string
+
+		for key, jobID := range server.existing {
+			parts := strings.Split(key, ";")
+			if len(parts) != 3 {
+				continue
+			}
+
 			wsID := strings.TrimPrefix(parts[0], "workspace.id==")
 			comments := strings.TrimPrefix(parts[1], "comments==")
-			status := server.existingStatus[filter]
+			tplID := strings.TrimPrefix(parts[2], "templateReference==")
+			if wsID != reqWS || (reqTemplate != "" && tplID != reqTemplate) ||
+				(reqComments != "" && comments != reqComments) {
+				continue
+			}
+
+			status := server.existingStatus[key]
 			if status == "" {
 				status = reconcile.StatusCompleted
 			}
 
-			body := fmt.Sprintf(
-				`{"data":[{"type":"job","id":%q,"attributes":{"comments":%q,"templateReference":%q,"status":%q},"relationships":{"workspace":{"data":{"type":"workspace","id":%q}}}}]}`,
-				jobID,
-				comments,
-				submitTestTemplateID,
-				status,
-				wsID,
-			)
+			commitID := strings.TrimPrefix(comments, jobCommentPrefix)
+			if canonicalCommit(commitID) == "" {
+				commitID = ""
+			}
 
-			return jsonResponse(http.StatusOK, body), nil
+			items = append(
+				items,
+				fmt.Sprintf(
+					`{"type":"job","id":%q,"attributes":{"comments":%q,"templateReference":%q,"status":%q,"commitId":%q},"relationships":{"workspace":{"data":{"type":"workspace","id":%q}}}}`,
+					jobID,
+					comments,
+					tplID,
+					status,
+					commitID,
+					wsID,
+				),
+			)
 		}
 
-		return jsonResponse(http.StatusOK, `{"data":[]}`), nil
+		return jsonResponse(http.StatusOK, `{"data":[`+strings.Join(items, ",")+`]}`), nil
 	}
 
 	if req.Method == http.MethodPost && path == jobAPIPath {

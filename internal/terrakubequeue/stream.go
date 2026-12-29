@@ -22,7 +22,39 @@ const (
 	streamStatusURLTrail = " (%s)"
 	streamWaitFormat     = "Waiting %dm for Terrakube to start %d %s.\n"
 	streamStepHeaderFmt  = "==> [%s] Run #%s - %s\n"
+	retryApplyGuidance   = "Start a new apply directly in Terrakube on the latest main commit " +
+		"(do not re-run this GitHub Actions workflow):"
 )
+
+type retryWorkspace struct {
+	name string
+	id   string
+}
+
+func formatRetryGuidance(
+	dashboardURL string,
+	orgID string,
+	workspaces []retryWorkspace,
+) string {
+	if len(workspaces) == 0 {
+		return ""
+	}
+
+	var builder strings.Builder
+	builder.WriteString(retryApplyGuidance)
+
+	for _, ws := range workspaces {
+		builder.WriteString("\n- ")
+		builder.WriteString(ws.name)
+
+		if wsURL := formatWorkspaceURL(dashboardURL, orgID, ws.id); wsURL != "" {
+			builder.WriteString(": ")
+			builder.WriteString(wsURL)
+		}
+	}
+
+	return builder.String()
+}
 
 type jobStreamer struct {
 	writer     io.Writer
@@ -44,6 +76,23 @@ func newJobStreamer(writer io.Writer) *jobStreamer {
 
 func (streamer *jobStreamer) write(text string) {
 	_, _ = io.WriteString(streamer.writer, text)
+}
+
+func (streamer *jobStreamer) announceRetryWorkspaces(
+	orgID string,
+	dashboardURL string,
+	workspaces []retryWorkspace,
+) {
+	if streamer.writer == nil {
+		return
+	}
+
+	guidance := formatRetryGuidance(dashboardURL, orgID, workspaces)
+	if guidance == "" {
+		return
+	}
+
+	streamer.write(guidance + streamNewline)
 }
 
 func (streamer *jobStreamer) announceJobs(orgID, dashboardURL string, jobs []trackedJob) {

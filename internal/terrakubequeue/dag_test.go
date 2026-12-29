@@ -1,6 +1,7 @@
 package terrakubequeue
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -416,5 +417,265 @@ func TestSubmitForbidsGitHubActionsRerun(t *testing.T) {
 	)
 	if !errors.Is(err, errRerunForbidden) {
 		t.Fatalf("Submit() with GITHUB_RUN_ATTEMPT=2 = %v, want errRerunForbidden", err)
+	}
+}
+
+func TestSubmitRerunPrintsAffectedWorkspaceURLs(t *testing.T) {
+	dir, initSHA := createFourWorkspaceDAGRepo(t)
+	commitAlpha := addRepoCommit(
+		t,
+		dir,
+		map[string]string{
+			submitTestAlphaRootHCL: `resource "null_resource" "alpha" { triggers = { v = 1 } }` + "\n",
+		},
+		"update alpha",
+	)
+
+	var out bytes.Buffer
+	service := NewService(Dependencies{
+		Environment: func(key string) string {
+			switch key {
+			case githubRunAttemptEnv:
+				return "2"
+			case organizationIDEnv:
+				return submitTestOrgID
+			case dashboardURLEnv:
+				return testDashboardURL
+			default:
+				return ""
+			}
+		},
+		Output: &out,
+	})
+
+	err := service.Submit(t.Context(), dir, initSHA, commitAlpha)
+	if !errors.Is(err, errRerunForbidden) {
+		t.Fatalf("Submit() with GITHUB_RUN_ATTEMPT=2 = %v, want errRerunForbidden", err)
+	}
+
+	wantURL := testDashboardURL + "/organizations/" + submitTestOrgID +
+		"/workspaces/" + submitTestAlphaWSID
+	if !strings.Contains(err.Error(), wantURL) {
+		t.Fatalf("rerun error missing workspace URL %q: %v", wantURL, err)
+	}
+
+	if !strings.Contains(out.String(), wantURL) ||
+		!strings.Contains(out.String(), "latest main commit") {
+		t.Fatalf("rerun output missing workspace URL or retry guidance: %q", out.String())
+	}
+}
+
+func TestSubmitFailedApplyPrintsWorkspaceURLAndRetryGuidance(t *testing.T) {
+	dir, initSHA := createFourWorkspaceDAGRepo(t)
+	commitAlpha := addRepoCommit(
+		t,
+		dir,
+		map[string]string{
+			submitTestAlphaRootHCL: `resource "null_resource" "alpha" { triggers = { v = 1 } }` + "\n",
+		},
+		"fail alpha apply",
+	)
+
+	fake := newDepFakeServer()
+	fake.submitStatusByWS[submitTestAlphaWSID] = reconcile.StatusFailed
+	srv := httptest.NewTLSServer(fake.handler())
+	defer srv.Close()
+
+	var out bytes.Buffer
+	service := NewService(Dependencies{
+		Environment: func(key string) string {
+			switch key {
+			case apiURLEnv:
+				return srv.URL + "/api/v1"
+			case organizationIDEnv:
+				return submitTestOrgID
+			case templateIDEnv:
+				return submitTestTemplateID
+			case dashboardURLEnv:
+				return testDashboardURL
+			case promotionRepositoryEnv:
+				return submitTestRepoName
+			default:
+				return ""
+			}
+		},
+		Token:      func(_ context.Context, _ string) (string, error) { return "tok", nil },
+		HTTPClient: srv.Client(),
+		Wait:       func(_ context.Context) error { return nil },
+		Output:     &out,
+	})
+
+	err := service.Submit(WithCommentPR(t.Context(), true), dir, initSHA, commitAlpha)
+	if !errors.Is(err, errTerrakubeRunFailed) {
+		t.Fatalf("Submit() = %v, want errTerrakubeRunFailed", err)
+	}
+
+	wantURL := testDashboardURL + "/organizations/" + submitTestOrgID +
+		"/workspaces/" + submitTestAlphaWSID
+	if !strings.Contains(err.Error(), wantURL) ||
+		!strings.Contains(err.Error(), "latest main commit") {
+		t.Fatalf("apply failure error missing workspace URL or retry guidance: %v", err)
+	}
+
+	if !strings.Contains(out.String(), wantURL) ||
+		!strings.Contains(out.String(), "latest main commit") {
+		t.Fatalf("apply failure output missing workspace URL or retry guidance: %q", out.String())
+	}
+}
+
+func TestWaitForUpstreamRecognizesManualTerrakubeApply(t *testing.T) {
+	t.Run(
+		"manual UI apply at newer non-affecting main commit unblocks downstream",
+		func(t *testing.T) {
+			dir, _ := createFourWorkspaceDAGRepo(t)
+			commitAlpha := addRepoCommit(
+				t,
+				dir,
+				map[string]string{
+					submitTestAlphaRootHCL: `resource "null_resource" "alpha" { triggers = { v = 1 } }` + "\n",
+				},
+				"update alpha",
+			)
+			commitDocs := addRepoCommit(
+				t,
+				dir,
+				map[string]string{
+					"README.md": "unrelated change\n",
+				},
+				"unrelated docs commit",
+			)
+			commitBeta := addRepoCommit(
+				t,
+				dir,
+				map[string]string{
+					submitTestBetaRootHCL: `resource "null_resource" "beta" { triggers = { v = 1 } }` + "\n",
+				},
+				"update beta",
+			)
+
+			fake := newDepFakeServer()
+			fake.addJob(submitTestAlphaWSID, commitAlpha, reconcile.StatusFailed, "Error: boom")
+			fake.addJobWithMeta(
+				submitTestAlphaWSID,
+				commitDocs,
+				"Manual UI retry on latest main",
+				"main",
+				reconcile.StatusCompleted,
+				"Apply complete!",
+			)
+			fake.submitStatusByWS[submitTestBetaWSID] = reconcile.StatusCompleted
+			srv := httptest.NewTLSServer(fake.handler())
+			defer srv.Close()
+
+			service := newDepTestService(
+				srv.URL,
+				srv.Client(),
+				func(_ context.Context) error { return nil },
+			)
+
+			if err := service.Submit(t.Context(), dir, commitDocs, commitBeta); err != nil {
+				t.Fatalf("Submit() after manual UI apply on main = %v, want nil", err)
+			}
+
+			wantSubmitted := []string{submitTestBetaWSID + ":" + commitBeta}
+			if !reflect.DeepEqual(fake.submitOrder, wantSubmitted) {
+				t.Fatalf("submitOrder = %v, want %v", fake.submitOrder, wantSubmitted)
+			}
+		},
+	)
+
+	t.Run(
+		"manual apply on non-main override branch does not unblock downstream",
+		func(t *testing.T) {
+			dir, _ := createFourWorkspaceDAGRepo(t)
+			commitAlpha := addRepoCommit(
+				t,
+				dir,
+				map[string]string{
+					submitTestAlphaRootHCL: `resource "null_resource" "alpha" { triggers = { v = 1 } }` + "\n",
+				},
+				"update alpha",
+			)
+			commitBeta := addRepoCommit(
+				t,
+				dir,
+				map[string]string{
+					submitTestBetaRootHCL: `resource "null_resource" "beta" { triggers = { v = 1 } }` + "\n",
+				},
+				"update beta",
+			)
+
+			fake := newDepFakeServer()
+			fake.addJobWithMeta(
+				submitTestAlphaWSID,
+				commitAlpha,
+				"Feature branch test",
+				"feat/experiment",
+				reconcile.StatusCompleted,
+				"Apply complete!",
+			)
+			srv := httptest.NewTLSServer(fake.handler())
+			defer srv.Close()
+
+			service := newDepTestService(
+				srv.URL,
+				srv.Client(),
+				func(_ context.Context) error { return nil },
+			)
+
+			err := service.Submit(t.Context(), dir, commitAlpha, commitBeta)
+			if !errors.Is(err, errUpstreamBlocked) {
+				t.Fatalf("Submit() with non-main overrideBranch = %v, want errUpstreamBlocked", err)
+			}
+		},
+	)
+}
+
+func TestSubmitSkipsSupersededByManualUIApplyRegardlessOfComment(t *testing.T) {
+	dir, initSHA := createFourWorkspaceDAGRepo(t)
+	olderCommit := addRepoCommit(
+		t,
+		dir,
+		map[string]string{
+			submitTestAlphaRootHCL: `resource "null_resource" "alpha" { triggers = { v = 1 } }` + "\n",
+			dagTestDeltaRootTF:     `resource "null_resource" "delta" { triggers = { v = 1 } }` + "\n",
+		},
+		"older commit touching alpha and delta",
+	)
+	unrelatedHead := addRepoCommit(
+		t,
+		dir,
+		map[string]string{
+			"README.md": "later commit on main\n",
+		},
+		"later main commit",
+	)
+
+	fake := newDepFakeServer()
+	fake.addJobWithMeta(
+		submitTestAlphaWSID,
+		unrelatedHead,
+		"Restore current config from Terrakube UI",
+		"",
+		reconcile.StatusCompleted,
+		"Apply complete!",
+	)
+	fake.submitStatusByWS[dagTestDeltaWSID] = reconcile.StatusCompleted
+	srv := httptest.NewTLSServer(fake.handler())
+	defer srv.Close()
+
+	service := newDepTestService(
+		srv.URL,
+		srv.Client(),
+		func(_ context.Context) error { return nil },
+	)
+
+	if err := service.Submit(t.Context(), dir, initSHA, olderCommit); err != nil {
+		t.Fatalf("Submit() with manual UI superseding apply = %v, want nil", err)
+	}
+
+	wantSubmitted := []string{dagTestDeltaWSID + ":" + olderCommit}
+	if !reflect.DeepEqual(fake.submitOrder, wantSubmitted) {
+		t.Fatalf("submitOrder = %v, want only unapplied delta %v", fake.submitOrder, wantSubmitted)
 	}
 }
