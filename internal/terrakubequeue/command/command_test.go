@@ -26,14 +26,17 @@ const (
 )
 
 type recordingOperations struct {
-	deployArgs         []string
-	matrixCheckout     string
-	matrixPreview      bool
-	affectedArgs       []string
-	submitArgs         []string
-	submitCommentPR    bool
-	submitCommentPRSet bool
-	planRequest        *terrakubequeue.PlanRequest
+	deployArgs            []string
+	matrixCheckout        string
+	matrixPreview         bool
+	affectedArgs          []string
+	submitArgs            []string
+	submitCommentPR       bool
+	submitCommentPRSet    bool
+	submitCommitStatus    bool
+	submitCommitStatusSet bool
+	dispatchArgs          []string
+	planRequest           *terrakubequeue.PlanRequest
 }
 
 func (operations *recordingOperations) Deploy(
@@ -77,6 +80,20 @@ func (operations *recordingOperations) Submit(
 ) error {
 	operations.submitArgs = []string{checkout, base, head}
 	operations.submitCommentPR, operations.submitCommentPRSet = terrakubequeue.CommentPR(ctx)
+	operations.submitCommitStatus, operations.submitCommitStatusSet = terrakubequeue.CommitStatus(
+		ctx,
+	)
+
+	return nil
+}
+
+func (operations *recordingOperations) Dispatch(
+	_ context.Context,
+	checkout string,
+	base string,
+	head string,
+) error {
+	operations.dispatchArgs = []string{checkout, base, head}
 
 	return nil
 }
@@ -318,6 +335,18 @@ func TestQueueSubmitDeclarativeGitHubActionsMode(t *testing.T) {
 			wantBase:     githubSHA,
 			wantHead:     githubSHA,
 		},
+		{
+			name: "workflow_dispatch event with base and head inputs",
+			env: map[string]string{
+				githubWorkspaceEnv: workspaceDir,
+				checkoutPathEnv:    ".",
+				githubEventNameEnv: workflowDispatchEvent,
+			},
+			eventBody:    `{"inputs":{"base":"` + beforeSHA + `","head":"` + afterSHA + `"}}`,
+			wantCheckout: workspaceDir,
+			wantBase:     beforeSHA,
+			wantHead:     afterSHA,
+		},
 	} {
 		t.Run(
 			tc.name,
@@ -395,13 +424,13 @@ func TestQueueSubmitDeclarativeErrors(t *testing.T) {
 			wantErr: errMissingEventPath,
 		},
 		{
-			name: "reject manual dispatch even with a valid commit",
+			name: "workflow_dispatch missing GITHUB_EVENT_PATH",
 			env: map[string]string{
 				githubWorkspaceEnv: workspaceDir,
 				githubEventNameEnv: "workflow_dispatch",
 				githubSHAEnv:       "cccccccccccccccccccccccccccccccccccccccc",
 			},
-			wantErr: errUnsupportedEvent,
+			wantErr: errMissingEventPath,
 		},
 	} {
 		t.Run(
@@ -463,6 +492,85 @@ func TestQueueSubmitCommentPRFlag(t *testing.T) {
 	if defaultOps.submitCommentPRSet {
 		t.Fatalf("expected unset comment-pr context override when flag omitted")
 	}
+}
+
+func TestQueueSubmitCommitStatusFlagAndDispatchCommand(t *testing.T) {
+	beforeSHA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	afterSHA := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	workspaceDir := filepath.Join(t.TempDir(), "workspace")
+
+	t.Run(
+		"submit --commit-status sets context override",
+		func(t *testing.T) {
+			operations := &recordingOperations{}
+			_, err := execute(
+				t,
+				operations,
+				submitCommandName,
+				"--commit-status",
+				testCheckout,
+				testBase,
+				testHead,
+			)
+			if err != nil {
+				t.Fatalf("submit --commit-status: %v", err)
+			}
+
+			if !operations.submitCommitStatusSet || !operations.submitCommitStatus {
+				t.Fatalf(
+					"commit-status context = (%v, %v), want (true, true)",
+					operations.submitCommitStatus,
+					operations.submitCommitStatusSet,
+				)
+			}
+		},
+	)
+
+	t.Run(
+		"workflow_dispatch rejects missing base or head inputs",
+		func(t *testing.T) {
+			clearSubmitActionEnv(t)
+			t.Setenv(githubWorkspaceEnv, workspaceDir)
+			t.Setenv(githubEventNameEnv, workflowDispatchEvent)
+			t.Setenv(
+				githubEventPathEnv,
+				writeEventFile(t, `{"inputs":{"base":"","head":"`+afterSHA+`"}}`),
+			)
+
+			operations := &recordingOperations{}
+			_, err := execute(t, operations, submitCommandName)
+			if !errors.Is(err, errMissingDispatchInputs) {
+				t.Fatalf("got error %v, want %v", err, errMissingDispatchInputs)
+			}
+		},
+	)
+
+	t.Run(
+		"dispatch push event passes checkout and commit range",
+		func(t *testing.T) {
+			clearSubmitActionEnv(t)
+			t.Setenv(githubWorkspaceEnv, workspaceDir)
+			t.Setenv(checkoutPathEnv, ".")
+			t.Setenv(githubEventNameEnv, pushEventName)
+			t.Setenv(
+				githubEventPathEnv,
+				writeEventFile(t, `{"before":"`+beforeSHA+`","after":"`+afterSHA+`"}`),
+			)
+
+			operations := &recordingOperations{}
+			output, err := execute(t, operations, dispatchCommandName)
+			want := []string{workspaceDir, beforeSHA, afterSHA}
+			if err != nil || output != "" || !reflect.DeepEqual(operations.dispatchArgs, want) {
+				t.Fatalf(
+					"dispatch called with %v (want %v), output %q, err %v",
+					operations.dispatchArgs,
+					want,
+					output,
+					err,
+				)
+			}
+		},
+	)
 }
 
 func TestQueuePlanPositionalAndPullRequestEvent(t *testing.T) {

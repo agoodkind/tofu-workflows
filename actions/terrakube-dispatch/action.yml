@@ -1,0 +1,38 @@
+# This composite action runs terrakube-queue dispatch from tofu-workflows so push events queue one Terrakube apply workflow run per commit.
+name: Dispatch per-commit Terrakube applies
+description: Post pending commit statuses and dispatch one Terrakube apply workflow run per pushed commit in merge order.
+inputs:
+  path:
+    description: Checkout path relative to GITHUB_WORKSPACE or an absolute path.
+    required: false
+    default: '.'
+  workflow:
+    description: Target workflow filename to dispatch for each commit.
+    required: false
+    default: 'terrakube-apply.yml'
+  ref:
+    description: Target Git branch or ref for dispatched apply runs.
+    required: false
+    default: 'main'
+  dispatch-token:
+    description: GitHub App token with actions:write permission used to trigger workflow_dispatch runs.
+    required: true
+  github-token:
+    description: GitHub token with statuses:write permission used to update per-commit status icons.
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - uses: agoodkind/tofu-workflows/actions/setup-tofu-workflows@main
+      id: setup
+    - shell: bash
+      working-directory: ${{ github.action_path }}/../..
+      env:
+        TOFU_WORKFLOWS: ${{ steps.setup.outputs.binary }}
+        TERRAKUBE_CHECKOUT_PATH: ${{ inputs.path }}
+        TERRAKUBE_APPLY_WORKFLOW: ${{ inputs.workflow }}
+        TERRAKUBE_APPLY_REF: ${{ inputs.ref }}
+        TERRAKUBE_DISPATCH_GITHUB_TOKEN: ${{ inputs.dispatch-token }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: '"$TOFU_WORKFLOWS" queue dispatch'
