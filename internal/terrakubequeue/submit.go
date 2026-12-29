@@ -19,7 +19,11 @@ var (
 	errRootCommit          = errors.New("cannot compute parent diff for a root commit")
 	errInvalidCommentPR    = errors.New(commentPREnv + " must be a boolean")
 	errInvalidCommitStatus = errors.New(commitStatusEnv + " must be a boolean")
-	errSubmitRepository    = errors.New(
+	errRerunForbidden      = errors.New(
+		"manual workflow re-runs of Terrakube apply are forbidden; " +
+			"queue a new apply on the latest commit per workspace in Terrakube",
+	)
+	errSubmitRepository = errors.New(
 		promotionRepositoryEnv + " or " + githubRepositoryEnv +
 			" must be a GitHub owner/repository name",
 	)
@@ -33,6 +37,8 @@ type (
 const (
 	statusRunningText   = "Running Terrakube apply"
 	statusSucceededText = "Terrakube apply succeeded"
+	githubRunAttemptEnv = "GITHUB_RUN_ATTEMPT"
+	firstRunAttempt     = 1
 )
 
 // WithCommentPR sets a context override for TERRAKUBE_COMMENT_PR on Submit.
@@ -156,6 +162,10 @@ type submitConfig struct {
 //	Input: commits A and B
 //	Result: one job for alpha at A and one for beta at B
 func (service Service) Submit(ctx context.Context, checkout, base, head string) error {
+	if err := service.rejectWorkflowRerun(ctx); err != nil {
+		return err
+	}
+
 	baseSHA := canonicalCommit(base)
 	headSHA := canonicalCommit(head)
 	if baseSHA == "" || headSHA == "" {
@@ -318,6 +328,39 @@ func (service Service) submitAPIClient(cfg submitConfig, workspaceID string) api
 		Token:        service.deps.Token,
 		Client:       service.deps.HTTPClient,
 	}
+}
+
+func (service Service) rejectWorkflowRerun(ctx context.Context) error {
+	if service.deps.Environment == nil {
+		return nil
+	}
+
+	raw := strings.TrimSpace(service.deps.Environment(githubRunAttemptEnv))
+	if raw == "" {
+		return nil
+	}
+
+	attempt, err := strconv.Atoi(raw)
+	if err != nil {
+		slog.ErrorContext(ctx, "parse GITHUB_RUN_ATTEMPT", "value", raw, "err", err)
+
+		return fmt.Errorf("parse %s %q: %w", githubRunAttemptEnv, raw, err)
+	}
+
+	if attempt <= firstRunAttempt {
+		return nil
+	}
+
+	slog.ErrorContext(
+		ctx,
+		"refusing GitHub Actions re-run of Terrakube apply",
+		"attempt",
+		attempt,
+		"err",
+		errRerunForbidden,
+	)
+
+	return fmt.Errorf("%w (%s=%d)", errRerunForbidden, githubRunAttemptEnv, attempt)
 }
 
 func (service Service) readSubmitConfig(fallback *TerrakubeConfig) (submitConfig, error) {

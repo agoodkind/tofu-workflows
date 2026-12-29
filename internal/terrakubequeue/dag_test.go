@@ -396,3 +396,25 @@ func TestCoupledDestroyErrorBlocksDirectAndTransitiveTeardowns(t *testing.T) {
 		},
 	)
 }
+
+func TestSubmitForbidsGitHubActionsRerun(t *testing.T) {
+	service := NewService(Dependencies{
+		Environment: func(key string) string {
+			if key == githubRunAttemptEnv {
+				return "2"
+			}
+
+			return ""
+		},
+	})
+
+	err := service.Submit(
+		t.Context(),
+		"/nonexistent",
+		"1111111111111111111111111111111111111111",
+		"2222222222222222222222222222222222222222",
+	)
+	if !errors.Is(err, errRerunForbidden) {
+		t.Fatalf("Submit() with GITHUB_RUN_ATTEMPT=2 = %v, want errRerunForbidden", err)
+	}
+}
