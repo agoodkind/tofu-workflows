@@ -545,13 +545,22 @@ func createReleaseTestRepo(
 func makeReleaseTestEnrollments(t *testing.T, deployments []Target) string {
 	t.Helper()
 
+	normalized := make([]Target, len(deployments))
+	for i, entry := range deployments {
+		if entry.DependsOn == nil {
+			entry.DependsOn = []string{}
+		}
+
+		normalized[i] = entry
+	}
+
 	catalog := registry{
 		Version: 1,
 		Apps: []application{
 			{
 				Name:        "sample-app",
 				Repository:  releaseTestSourceRepo,
-				Deployments: deployments,
+				Deployments: normalized,
 			},
 		},
 	}

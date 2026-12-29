@@ -230,7 +230,7 @@ func createSubmitFixture(t *testing.T) submitFixture {
 	}
 
 	enrollments := fmt.Sprintf(
-		`{"version":1,"apps":[{"name":"configs","repository":%q,"deployments":[{"name":"alpha","root":"opentofu/alpha","workspace_id":%q,"enabled":true,"shared_inputs":[]},{"name":"beta","root":"opentofu/beta","workspace_id":%q,"enabled":true,"shared_inputs":[]},{"name":"disabled","root":"opentofu/disabled","workspace_id":%q,"enabled":false,"shared_inputs":[]}]}]}`,
+		`{"version":1,"apps":[{"name":"configs","repository":%q,"deployments":[{"name":"alpha","root":"opentofu/alpha","workspace_id":%q,"enabled":true,"shared_inputs":[],"depends_on":[]},{"name":"beta","root":"opentofu/beta","workspace_id":%q,"enabled":true,"shared_inputs":[],"depends_on":[]},{"name":"disabled","root":"opentofu/disabled","workspace_id":%q,"enabled":false,"shared_inputs":[],"depends_on":[]}]}]}`,
 		submitTestRepoName,
 		submitTestAlphaWSID,
 		submitTestBetaWSID,
@@ -502,7 +502,7 @@ func TestSubmitRejectsCommitOutsideMain(t *testing.T) {
 func TestSubmitFallsBackToEnrollmentTerrakubeConfigAndGitHubRepository(t *testing.T) {
 	fixture := createSubmitFixture(t)
 	enrollmentsWithTerrakube := fmt.Sprintf(
-		`{"version":1,"terrakube":{"api_url":%q,"organization_id":%q,"template_id":%q},"apps":[{"name":"configs","repository":%q,"deployments":[{"name":"alpha","root":"opentofu/alpha","workspace_id":%q,"enabled":true,"shared_inputs":[]},{"name":"beta","root":"opentofu/beta","workspace_id":%q,"enabled":true,"shared_inputs":[]}]}]}`,
+		`{"version":1,"terrakube":{"api_url":%q,"organization_id":%q,"template_id":%q},"apps":[{"name":"configs","repository":%q,"deployments":[{"name":"alpha","root":"opentofu/alpha","workspace_id":%q,"enabled":true,"shared_inputs":[],"depends_on":[]},{"name":"beta","root":"opentofu/beta","workspace_id":%q,"enabled":true,"shared_inputs":[],"depends_on":[]}]}]}`,
 		receiptTestAPIURL,
 		submitTestOrgID,
 		submitTestTemplateID,

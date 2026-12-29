@@ -128,7 +128,7 @@ func TestGitPromotionClaimsReviewedCommitsInOrder(t *testing.T) {
 	)
 	write(
 		registryPath,
-		`{"version":1,"apps":[{"name":"first","repository":"org/first","deployments":[{"name":"qa","root":"opentofu/qa","promotion_branch":"terrakube/qa","environment":"qa","enabled":false,"shared_inputs":["external/shared"]}]}]}`,
+		`{"version":1,"apps":[{"name":"first","repository":"org/first","deployments":[{"name":"qa","root":"opentofu/qa","promotion_branch":"terrakube/qa","environment":"qa","enabled":false,"shared_inputs":["external/shared"],"depends_on":[]}]}]}`,
 	)
 	base := commit()
 	push(queueTestPromotionRefSpec)

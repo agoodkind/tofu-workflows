@@ -402,7 +402,8 @@ func TestValidateEnrollmentInputs(t *testing.T) {
           "root": "opentofu/seaweedfs/collingwood",
           "workspace_id": "0d3fbee7-2da1-402c-ae43-b727eac111d9",
           "enabled": true,
-          "shared_inputs": ` + sharedInputsJSON + `
+          "shared_inputs": ` + sharedInputsJSON + `,
+          "depends_on": []
         }
       ]
     }

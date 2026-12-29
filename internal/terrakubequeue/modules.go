@@ -123,13 +123,14 @@ func validateTargetInputs(
 	return checkWideningInputs(ctx, target, dependencies.inputs)
 }
 
-// ValidateEnrollmentInputs verifies that enrolled workspaces keep inferred
-// non-OpenTofu file inputs scoped below shared ancestor directories.
+// ValidateEnrollmentInputs verifies enrolled workspace file inputs and resolves
+// declarative cross-workspace dependency rules.
 //
 // The function reads .github/terrakube/enrollments.json under repoDir, walks
 // each enabled workspace and its local modules on disk, and returns an error
-// when automatic HCL file-input detection falls back to a strict ancestor
-// directory (such as opentofu or .) omitted from shared_inputs. Repositories
+// when automatic HCL file-input detection widens to a strict ancestor directory
+// omitted from shared_inputs or when dependency_rules fail to resolve, collide
+// with manual depends_on entries, or introduce a dependency cycle. Repositories
 // without an enrollment file return nil.
 //
 // Example: a workspace with an unresolved fileset pattern targeting two parent
@@ -162,7 +163,10 @@ func ValidateEnrollmentInputs(ctx context.Context, repoDir string) error {
 		return err
 	}
 
-	for _, target := range enabledDirectTargets(targets) {
+	activeTargets := enabledDirectTargets(targets)
+	moduleDirs := make(map[string][]string, len(activeTargets))
+
+	for _, target := range activeTargets {
 		dependencies, err := modulePathsFromDir(ctx, repoDir, target.Root)
 		if err != nil {
 			return err
@@ -171,9 +175,17 @@ func ValidateEnrollmentInputs(ctx context.Context, repoDir string) error {
 		if err := checkWideningInputs(ctx, target, dependencies.inputs); err != nil {
 			return err
 		}
+
+		moduleDirs[target.Name] = dependencies.directories
 	}
 
-	return nil
+	source := diskRuleSource{
+		repoDir:            repoDir,
+		moduleDirsByTarget: moduleDirs,
+	}
+	_, err = resolveDependencyRules(ctx, source, targets, catalog.DependencyRules)
+
+	return err
 }
 
 func checkWideningInputs(ctx context.Context, target Target, inputs []string) error {
