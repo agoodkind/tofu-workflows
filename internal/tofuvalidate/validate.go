@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue"
 )
 
 const (
@@ -89,6 +91,10 @@ func Run(ctx context.Context, opts Options) error {
 	workspaces, err := discoverWorkspaces(rootDir, opts.Exclude)
 	if err != nil {
 		return err
+	}
+
+	if err := terrakubequeue.ValidateEnrollmentInputs(ctx, filepath.Dir(rootDir)); err != nil {
+		return fmt.Errorf("validate enrollment inputs: %w", err)
 	}
 
 	tempDir, err := os.MkdirTemp("", tempDirPattern)
