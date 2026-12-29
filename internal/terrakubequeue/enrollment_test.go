@@ -442,3 +442,135 @@ func TestEnrollmentReleaseManifestValidation(t *testing.T) {
 		)
 	}
 }
+
+func TestRegistryValidatesDependsOnGraph(t *testing.T) {
+	enabled := true
+	alphaID := "11111111-1111-4000-8000-111111111111"
+	betaID := "22222222-2222-4000-8000-222222222222"
+	gammaID := "33333333-3333-4000-8000-333333333333"
+
+	t.Run(
+		"accepts acyclic dependency chain",
+		func(t *testing.T) {
+			catalog := registry{
+				Version: 1,
+				Apps: []application{
+					{
+						Name:       "configs",
+						Repository: "org/configs",
+						Deployments: []Target{
+							{
+								Name:        "alpha",
+								Root:        "opentofu/alpha",
+								WorkspaceID: alphaID,
+								Enabled:     &enabled,
+								Shared:      []string{},
+							},
+							{
+								Name:        "beta",
+								Root:        "opentofu/beta",
+								WorkspaceID: betaID,
+								Enabled:     &enabled,
+								Shared:      []string{},
+								DependsOn:   []string{"alpha"},
+							},
+							{
+								Name:        "gamma",
+								Root:        "opentofu/gamma",
+								WorkspaceID: gammaID,
+								Enabled:     &enabled,
+								Shared:      []string{},
+								DependsOn:   []string{"alpha", "beta"},
+							},
+						},
+					},
+				},
+			}
+
+			targets, err := catalog.targets()
+			if err != nil {
+				t.Fatalf("expected valid DAG, got %v", err)
+			}
+
+			if len(targets) != 3 {
+				t.Fatalf("got %d targets, want 3", len(targets))
+			}
+		},
+	)
+
+	for _, tc := range []struct {
+		name      string
+		alphaDeps []string
+		betaDeps  []string
+		gammaDeps []string
+	}{
+		{
+			name:     "unknown dependency",
+			betaDeps: []string{"missing-workspace"},
+		},
+		{
+			name:     "duplicate dependency",
+			betaDeps: []string{"alpha", "alpha"},
+		},
+		{
+			name:      "self dependency",
+			alphaDeps: []string{"alpha"},
+		},
+		{
+			name:      "two-node cycle",
+			alphaDeps: []string{"beta"},
+			betaDeps:  []string{"alpha"},
+		},
+		{
+			name:      "three-node cycle",
+			alphaDeps: []string{"gamma"},
+			betaDeps:  []string{"alpha"},
+			gammaDeps: []string{"beta"},
+		},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				catalog := registry{
+					Version: 1,
+					Apps: []application{
+						{
+							Name:       "configs",
+							Repository: "org/configs",
+							Deployments: []Target{
+								{
+									Name:        "alpha",
+									Root:        "opentofu/alpha",
+									WorkspaceID: alphaID,
+									Enabled:     &enabled,
+									Shared:      []string{},
+									DependsOn:   tc.alphaDeps,
+								},
+								{
+									Name:        "beta",
+									Root:        "opentofu/beta",
+									WorkspaceID: betaID,
+									Enabled:     &enabled,
+									Shared:      []string{},
+									DependsOn:   tc.betaDeps,
+								},
+								{
+									Name:        "gamma",
+									Root:        "opentofu/gamma",
+									WorkspaceID: gammaID,
+									Enabled:     &enabled,
+									Shared:      []string{},
+									DependsOn:   tc.gammaDeps,
+								},
+							},
+						},
+					},
+				}
+
+				if _, err := catalog.targets(); !errors.Is(err, errRegistry) {
+					t.Fatalf("expected invalid enrollment error for %s, got %v", tc.name, err)
+				}
+			},
+		)
+	}
+}

@@ -132,6 +132,7 @@ type Target struct {
 	Environment     string   `json:"environment,omitempty"`
 	Enabled         *bool    `json:"enabled"`
 	Shared          []string `json:"shared_inputs"`
+	DependsOn       []string `json:"depends_on,omitempty"`
 	ReleaseManifest string   `json:"release_manifest,omitempty"`
 	ReleaseMode     string   `json:"release_mode,omitempty"`
 }
@@ -167,6 +168,20 @@ func (entry Target) valid() bool {
 		}
 
 		shared[input] = true
+	}
+
+	return entry.validDependencies()
+}
+
+func (entry Target) validDependencies() bool {
+	seen := make(map[string]bool, len(entry.DependsOn))
+
+	for _, dependency := range entry.DependsOn {
+		if !slug.MatchString(dependency) || dependency == entry.Name || seen[dependency] {
+			return false
+		}
+
+		seen[dependency] = true
 	}
 
 	return true
@@ -261,6 +276,10 @@ func (catalog registry) targets() ([]Target, error) {
 		return nil, errRegistry
 	}
 
+	if !validDependencyGraph(result) {
+		return nil, errRegistry
+	}
+
 	return result, nil
 }
 
@@ -314,6 +333,51 @@ func independentRoots(entries []Target) bool {
 	}
 
 	return true
+}
+
+func validDependencyGraph(entries []Target) bool {
+	byName := make(map[string]Target, len(entries))
+	for _, entry := range entries {
+		byName[entry.Name] = entry
+	}
+
+	inDegree := make(map[string]int, len(entries))
+	dependents := make(map[string][]string, len(entries))
+
+	for _, entry := range entries {
+		for _, dependency := range entry.DependsOn {
+			if _, ok := byName[dependency]; !ok {
+				return false
+			}
+
+			inDegree[entry.Name]++
+			dependents[dependency] = append(dependents[dependency], entry.Name)
+		}
+	}
+
+	queue := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if inDegree[entry.Name] == 0 {
+			queue = append(queue, entry.Name)
+		}
+	}
+
+	visited := 0
+
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		visited++
+
+		for _, next := range dependents[current] {
+			inDegree[next]--
+			if inDegree[next] == 0 {
+				queue = append(queue, next)
+			}
+		}
+	}
+
+	return visited == len(entries)
 }
 
 func overlaps(left, right string) bool {
