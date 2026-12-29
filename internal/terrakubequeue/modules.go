@@ -2,9 +2,12 @@ package terrakubequeue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
@@ -12,6 +15,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclparse"
 	"github.com/zclconf/go-cty/cty"
+	strictjson "sigs.k8s.io/json"
 )
 
 const (
@@ -99,6 +103,168 @@ func (g gitSource) modulePaths(
 		dependencies.inputs = append(
 			dependencies.inputs,
 			moduleFileInputs(parsedFiles, dir, g.Root)...,
+		)
+	}
+
+	return &dependencies, nil
+}
+
+func validateTargetInputs(
+	ctx context.Context,
+	rootTree *object.Tree,
+	target Target,
+) error {
+	source := gitSource{Root: target.Root, Shared: target.Shared}
+	dependencies, err := source.modulePaths(ctx, rootTree)
+	if err != nil {
+		return err
+	}
+
+	return checkWideningInputs(ctx, target, dependencies.inputs)
+}
+
+// ValidateEnrollmentInputs verifies that enrolled workspaces keep inferred
+// non-OpenTofu file inputs scoped below shared ancestor directories.
+//
+// The function reads .github/terrakube/enrollments.json under repoDir, walks
+// each enabled workspace and its local modules on disk, and returns an error
+// when automatic HCL file-input detection falls back to a strict ancestor
+// directory (such as opentofu or .) omitted from shared_inputs. Repositories
+// without an enrollment file return nil.
+//
+// Example: a workspace with an unresolved fileset pattern targeting two parent
+// directories above opentofu/seaweedfs/collingwood fails with an error message
+// naming the workspace and widened ancestor path.
+//
+//	workspace seaweedfs-collingwood (opentofu/seaweedfs/collingwood): ancestor input opentofu
+func ValidateEnrollmentInputs(ctx context.Context, repoDir string) error {
+	data, err := os.ReadFile(filepath.Join(repoDir, filepath.FromSlash(registryPath)))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		slog.ErrorContext(ctx, "read deployment enrollments from checkout", "err", err)
+
+		return fmt.Errorf("read %s: %w", registryPath, err)
+	}
+
+	var catalog registry
+	issues, decodeErr := strictjson.UnmarshalStrict(data, &catalog)
+	if err := errors.Join(append(issues, decodeErr)...); err != nil {
+		slog.ErrorContext(ctx, "decode deployment enrollments from checkout", "err", err)
+
+		return fmt.Errorf("decode %s: %w", registryPath, err)
+	}
+
+	targets, err := catalog.targets()
+	if err != nil {
+		return err
+	}
+
+	for _, target := range enabledDirectTargets(targets) {
+		dependencies, err := modulePathsFromDir(ctx, repoDir, target.Root)
+		if err != nil {
+			return err
+		}
+
+		if err := checkWideningInputs(ctx, target, dependencies.inputs); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func checkWideningInputs(ctx context.Context, target Target, inputs []string) error {
+	widened := wideningAncestorInputs(target.Root, inputs, target.Shared)
+	if len(widened) == 0 {
+		return nil
+	}
+
+	slog.ErrorContext(
+		ctx,
+		"workspace file inputs widen to shared ancestor directory",
+		"workspace",
+		target.Name,
+		"root",
+		target.Root,
+		"widened",
+		widened,
+		"err",
+		errWideFileInput,
+	)
+
+	return fmt.Errorf(
+		"%w: workspace %s (%s) inferred ancestor inputs %s; narrow the HCL path expression or declare them in shared_inputs",
+		errWideFileInput,
+		target.Name,
+		target.Root,
+		strings.Join(widened, ", "),
+	)
+}
+
+func modulePathsFromDir(
+	ctx context.Context,
+	repoDir string,
+	root string,
+) (*moduleDependencies, error) {
+	visited := map[string]bool{}
+	var dependencies moduleDependencies
+
+	pending := []string{root}
+	for len(pending) > 0 {
+		dir := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if visited[dir] {
+			continue
+		}
+
+		visited[dir] = true
+		dependencies.directories = append(dependencies.directories, dir)
+		if err := ctx.Err(); err != nil {
+			slog.WarnContext(ctx, "read module cancelled", "directory", dir, "err", err)
+
+			return nil, fmt.Errorf("read module %s: %w", dir, err)
+		}
+
+		diskDir := filepath.Join(repoDir, filepath.FromSlash(dir))
+		entries, err := os.ReadDir(diskDir)
+		if err != nil {
+			return nil, fmt.Errorf("read module directory %s: %w", dir, err)
+		}
+
+		var parsedFiles []*hcl.File
+
+		for _, entry := range entries {
+			if entry.IsDir() || !isParseableOpenTofuConfig(entry.Name()) {
+				continue
+			}
+
+			name := path.Join(dir, entry.Name())
+			contents, err := os.ReadFile(filepath.Join(diskDir, entry.Name()))
+			if err != nil {
+				return nil, fmt.Errorf("read %s: %w", name, err)
+			}
+
+			parsed, modules, err := parseModuleFile(name, contents)
+			if err != nil {
+				return nil, err
+			}
+
+			parsedFiles = append(parsedFiles, parsed)
+
+			localModules, err := resolveLocalModules(ctx, dir, modules)
+			if err != nil {
+				return nil, err
+			}
+
+			pending = append(pending, localModules...)
+		}
+
+		dependencies.inputs = append(
+			dependencies.inputs,
+			moduleFileInputs(parsedFiles, dir, root)...,
 		)
 	}
 

@@ -279,9 +279,18 @@ func findAffectedPRTargets(
 		return nil, err
 	}
 
+	headTree, err := commitTree(repo, headSHA)
+	if err != nil {
+		return nil, err
+	}
+
 	var affected []Target
 
 	for _, entry := range targets {
+		if err := validateTargetInputs(ctx, headTree, entry); err != nil {
+			return nil, err
+		}
+
 		source := gitSource{Directory: checkout, Root: entry.Root, Shared: entry.Shared}
 		changed, err := source.affectedInRepository(ctx, repo, diffBase, headSHA)
 		if err != nil {

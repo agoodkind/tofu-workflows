@@ -1,6 +1,7 @@
 package terrakubequeue
 
 import (
+	"errors"
 	"path"
 	"slices"
 	"strings"
@@ -37,6 +38,38 @@ const (
 	pathRootField                = "root"
 	pathWorkingDirectoryField    = "cwd"
 )
+
+var errWideFileInput = errors.New("workspace file inputs widen to a shared ancestor directory")
+
+func wideningAncestorInputs(root string, inputs, shared []string) []string {
+	cleanRoot := path.Clean(root)
+	seen := map[string]bool{}
+	var widened []string
+
+	for _, input := range inputs {
+		if input == "" || isGlobInput(input) {
+			continue
+		}
+
+		cleaned := path.Clean(input)
+		if cleaned == cleanRoot || seen[cleaned] {
+			continue
+		}
+
+		isStrictAncestor := cleaned == repoRootPath ||
+			strings.HasPrefix(cleanRoot, cleaned+repoPathSeparator)
+		if !isStrictAncestor || slices.Contains(shared, cleaned) {
+			continue
+		}
+
+		seen[cleaned] = true
+		widened = append(widened, cleaned)
+	}
+
+	slices.Sort(widened)
+
+	return widened
+}
 
 type evaluatedString struct {
 	value      string

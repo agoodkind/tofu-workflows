@@ -1,7 +1,11 @@
 package terrakubequeue
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/hcl/v2"
@@ -312,4 +316,159 @@ resource "pveguest_file" "unit" {
 			},
 		)
 	}
+}
+
+func TestWideningAncestorInputs(t *testing.T) {
+	cases := []struct {
+		name   string
+		root   string
+		inputs []string
+		shared []string
+		want   []string
+	}{
+		{
+			name:   "glob under shared ancestor is allowed",
+			root:   "opentofu/seaweedfs/collingwood",
+			inputs: []string{"opentofu/*/**/seaweedfs-collingwood.yaml"},
+			want:   nil,
+		},
+		{
+			name: "workspace files and sibling module files are allowed",
+			root: "opentofu/seaweedfs/collingwood",
+			inputs: []string{
+				"opentofu/seaweedfs/collingwood/files/a.yaml",
+				"opentofu/modules/platform/seaweedfs/files/unit",
+			},
+			want: nil,
+		},
+		{
+			name:   "bare shared ancestor directory fails when undeclared",
+			root:   "opentofu/seaweedfs/collingwood",
+			inputs: []string{"opentofu", "opentofu/*/**/seaweedfs-collingwood.yaml"},
+			want:   []string{"opentofu"},
+		},
+		{
+			name:   "repo root fallback fails when undeclared",
+			root:   "opentofu/qa",
+			inputs: []string{repoRootPath},
+			want:   []string{repoRootPath},
+		},
+		{
+			name:   "explicit shared_inputs entry allows ancestor directory",
+			root:   "opentofu/seaweedfs/collingwood",
+			inputs: []string{"opentofu"},
+			shared: []string{"opentofu"},
+			want:   nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				got := wideningAncestorInputs(tc.root, tc.inputs, tc.shared)
+				if !slices.Equal(got, tc.want) {
+					t.Fatalf("wideningAncestorInputs() = %#v, want %#v", got, tc.want)
+				}
+			},
+		)
+	}
+}
+
+func TestValidateEnrollmentInputs(t *testing.T) {
+	writeFixture := func(t *testing.T, sharedInputsJSON, mainTF string) string {
+		t.Helper()
+
+		repoDir := t.TempDir()
+		enrollDir := filepath.Join(repoDir, ".github", "terrakube")
+		wsDir := filepath.Join(repoDir, "opentofu", "seaweedfs", "collingwood")
+		if err := os.MkdirAll(enrollDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.MkdirAll(wsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		enrollment := `{
+  "version": 1,
+  "apps": [
+    {
+      "name": "configs",
+      "repository": "agoodkind/configs",
+      "deployments": [
+        {
+          "name": "seaweedfs-collingwood",
+          "root": "opentofu/seaweedfs/collingwood",
+          "workspace_id": "0d3fbee7-2da1-402c-ae43-b727eac111d9",
+          "enabled": true,
+          "shared_inputs": ` + sharedInputsJSON + `
+        }
+      ]
+    }
+  ]
+}`
+		if err := os.WriteFile(
+			filepath.Join(enrollDir, "enrollments.json"),
+			[]byte(enrollment),
+			0o600,
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(filepath.Join(wsDir, "main.tf"), []byte(mainTF), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		return repoDir
+	}
+
+	t.Run(
+		"fails loudly when dynamic pattern widens to opentofu",
+		func(t *testing.T) {
+			repoDir := writeFixture(
+				t,
+				`[]`,
+				`locals { files = fileset("${path.module}/../..", var.pattern) }`,
+			)
+
+			err := ValidateEnrollmentInputs(t.Context(), repoDir)
+			if !errors.Is(err, errWideFileInput) || !strings.Contains(err.Error(), "opentofu") {
+				t.Fatalf(
+					"ValidateEnrollmentInputs() = %v, want errWideFileInput naming opentofu",
+					err,
+				)
+			}
+		},
+	)
+
+	t.Run(
+		"passes when ancestor is declared in shared_inputs",
+		func(t *testing.T) {
+			repoDir := writeFixture(
+				t,
+				`["opentofu"]`,
+				`locals { files = fileset("${path.module}/../..", var.pattern) }`,
+			)
+
+			if err := ValidateEnrollmentInputs(t.Context(), repoDir); err != nil {
+				t.Fatalf("ValidateEnrollmentInputs() = %v, want nil", err)
+			}
+		},
+	)
+
+	t.Run(
+		"passes for targeted fileset glob",
+		func(t *testing.T) {
+			repoDir := writeFixture(
+				t,
+				`[]`,
+				`locals { files = fileset("${path.module}/../..", "*/**/seaweedfs-collingwood.yaml") }`,
+			)
+
+			if err := ValidateEnrollmentInputs(t.Context(), repoDir); err != nil {
+				t.Fatalf("ValidateEnrollmentInputs() = %v, want nil", err)
+			}
+		},
+	)
 }
