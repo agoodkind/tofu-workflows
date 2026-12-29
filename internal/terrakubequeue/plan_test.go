@@ -2343,7 +2343,7 @@ func TestRenderJobCommentTruncation(t *testing.T) {
 func TestPlanSkipsRetiredWorkspaceRemovedFromHeadEnrollments(t *testing.T) {
 	fixture := createSubmitFixture(t)
 	retiredEnrollments := fmt.Sprintf(
-		`{"version":1,"apps":[{"name":"configs","repository":%q,"deployments":[{"name":"alpha","root":"opentofu/alpha","workspace_id":%q,"enabled":true,"shared_inputs":[]},{"name":"disabled","root":"opentofu/disabled","workspace_id":%q,"enabled":false,"shared_inputs":[]}]}]}`,
+		`{"version":1,"apps":[{"name":"configs","repository":%q,"deployments":[{"name":"alpha","root":"opentofu/alpha","workspace_id":%q,"enabled":true,"shared_inputs":[],"depends_on":[]},{"name":"disabled","root":"opentofu/disabled","workspace_id":%q,"enabled":false,"shared_inputs":[],"depends_on":[]}]}]}`,
 		submitTestRepoName,
 		submitTestAlphaWSID,
 		submitTestDisabledWSID,

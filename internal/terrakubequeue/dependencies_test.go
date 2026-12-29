@@ -296,6 +296,7 @@ func createDependencyRepo(
 						WorkspaceID: submitTestAlphaWSID,
 						Enabled:     &enabled,
 						Shared:      []string{},
+						DependsOn:   []string{},
 					},
 					{
 						Name:        "beta",
@@ -303,7 +304,7 @@ func createDependencyRepo(
 						WorkspaceID: submitTestBetaWSID,
 						Enabled:     &enabled,
 						Shared:      []string{},
-						DependsOn:   betaDeps,
+						DependsOn:   nonNilSlice(betaDeps),
 					},
 					{
 						Name:        "gamma",
@@ -311,6 +312,7 @@ func createDependencyRepo(
 						WorkspaceID: depTestGammaWSID,
 						Enabled:     &enabled,
 						Shared:      []string{},
+						DependsOn:   []string{},
 					},
 				},
 			},
@@ -340,6 +342,14 @@ func createDependencyRepo(
 	}
 
 	return dir, initSHA, submitTestAlphaWSID
+}
+
+func nonNilSlice(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+
+	return values
 }
 
 func addRepoCommit(t *testing.T, dir string, files map[string]string, message string) string {
