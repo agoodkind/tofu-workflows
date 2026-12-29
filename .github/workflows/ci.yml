@@ -26,6 +26,7 @@ jobs:
 
   go:
     uses: agoodkind/go-makefile/.github/workflows/_ci.yml@main
+    secrets: inherit
     permissions:
       contents: read
       id-token: write
