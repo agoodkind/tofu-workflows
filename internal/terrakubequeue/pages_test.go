@@ -35,7 +35,7 @@ func TestPlanCommentSharesSpaceAcrossWorkspaces(t *testing.T) {
 	check := func() {
 		t.Helper()
 
-		pages := renderPlanResults(planCommentHeading, "abc1234", planConfig{}, jobs, false)
+		pages := renderPlanResults(planCommentHeading, "abc1234", planConfig{}, jobs, false, nil)
 		if len(pages) != 1 {
 			t.Fatalf("got %d comments for a plan that fits in one", len(pages))
 		}
@@ -95,6 +95,7 @@ func TestPlanCommentsKeepCompleteResourcesAndOversizedFields(t *testing.T) {
 			planConfig{},
 			[]trackedJob{job},
 			false,
+			nil,
 		)
 
 		if len(pages) < 2 || !strings.Contains(pages[0], "example.one") {

@@ -77,92 +77,32 @@ func newDependencyGate(
 	}
 }
 
-func topologicalWaves(selected []Target) [][]Target {
-	if len(selected) <= 1 {
-		if len(selected) == 0 {
-			return nil
-		}
-
-		return [][]Target{selected}
-	}
-
-	byName := make(map[string]Target, len(selected))
-	for _, entry := range selected {
-		byName[entry.Name] = entry
-	}
-
-	inDegree := make(map[string]int, len(selected))
-	dependents := make(map[string][]string, len(selected))
-
-	for _, entry := range selected {
-		for _, dep := range entry.DependsOn {
-			if _, ok := byName[dep]; !ok {
-				continue
-			}
-
-			inDegree[entry.Name]++
-			dependents[dep] = append(dependents[dep], entry.Name)
-		}
-	}
-
-	remaining := make([]Target, len(selected))
-	copy(remaining, selected)
-
-	var waves [][]Target
-
-	for len(remaining) > 0 {
-		var wave, next []Target
-
-		for _, entry := range remaining {
-			if inDegree[entry.Name] == 0 {
-				wave = append(wave, entry)
-			} else {
-				next = append(next, entry)
-			}
-		}
-
-		if len(wave) == 0 {
-			waves = append(waves, remaining)
-
-			break
-		}
-
-		waves = append(waves, wave)
-		for _, entry := range wave {
-			for _, dependent := range dependents[entry.Name] {
-				inDegree[dependent]--
-			}
-		}
-
-		remaining = next
-	}
-
-	return waves
-}
-
-func (service Service) waitForWavePrerequisites(
+func (service Service) waitForNodePrerequisites(
 	ctx context.Context,
 	gate *dependencyGate,
 	commitSHA string,
-	wave []Target,
+	entry Target,
+	inCommit map[string]bool,
 	enforceSameWorkspace bool,
 ) error {
-	for _, entry := range wave {
-		if enforceSameWorkspace {
-			if err := service.waitForSameWorkspace(ctx, gate, commitSHA, entry); err != nil {
-				return err
-			}
+	if enforceSameWorkspace {
+		if err := service.waitForSameWorkspace(ctx, gate, commitSHA, entry); err != nil {
+			return err
+		}
+	}
+
+	for _, upstreamName := range entry.DependsOn {
+		if inCommit[upstreamName] {
+			continue
 		}
 
-		for _, upstreamName := range entry.DependsOn {
-			upstream, ok := gate.allTargets[upstreamName]
-			if !ok {
-				continue
-			}
+		upstream, ok := gate.allTargets[upstreamName]
+		if !ok {
+			continue
+		}
 
-			if err := service.waitForUpstream(ctx, gate, commitSHA, entry, upstream); err != nil {
-				return err
-			}
+		if err := service.waitForUpstream(ctx, gate, commitSHA, entry, upstream); err != nil {
+			return err
 		}
 	}
 
@@ -681,6 +621,90 @@ func (gate *dependencyGate) latestAffectingAfter(
 	}
 
 	return "", nil
+}
+
+func (service Service) completedAffectingAfter(
+	ctx context.Context,
+	gate *dependencyGate,
+	afterSHA string,
+	target Target,
+) (string, bool, error) {
+	tip, err := commitAtRef(gate.repo, originMain)
+	if err != nil {
+		return "", false, err
+	}
+
+	cursor := tip
+
+	for range maxDependencyHistoryScan {
+		if err := ctx.Err(); err != nil {
+			slog.WarnContext(
+				ctx,
+				"superseded workspace history scan cancelled",
+				"workspace",
+				target.Name,
+				"commit",
+				afterSHA,
+				"err",
+				err,
+			)
+
+			return "", false, fmt.Errorf("scan superseded workspace history: %w", err)
+		}
+
+		if cursor.Hash.String() == afterSHA || cursor.NumParents() == 0 {
+			return "", false, nil
+		}
+
+		parent, err := cursor.Parent(0)
+		if err != nil {
+			slog.ErrorContext(ctx, "read first parent commit", "commit", cursor.Hash, "err", err)
+
+			return "", false, fmt.Errorf("read first parent of %s: %w", cursor.Hash, err)
+		}
+
+		candidateSHA := cursor.Hash.String()
+		affected, err := gate.stepAffectsTarget(
+			ctx,
+			commitStep{base: parent.Hash.String(), head: candidateSHA},
+			target,
+		)
+		if err != nil {
+			return "", false, err
+		}
+
+		if affected {
+			api := service.submitAPIClient(gate.cfg, target.WorkspaceID)
+			jobs, err := api.Lookup(ctx, candidateSHA)
+			if err != nil {
+				slog.ErrorContext(
+					ctx,
+					"lookup newer Terrakube job",
+					"workspace",
+					target.Name,
+					"commit",
+					candidateSHA,
+					"err",
+					err,
+				)
+
+				return "", false, fmt.Errorf(
+					"lookup job for %s at %s: %w",
+					target.Name,
+					candidateSHA,
+					err,
+				)
+			}
+
+			if outcome, _ := classifyCommitJobs(jobs); outcome == outcomeReady {
+				return candidateSHA, true, nil
+			}
+		}
+
+		cursor = parent
+	}
+
+	return "", false, nil
 }
 
 func (gate *dependencyGate) stepAffectsTarget(

@@ -52,6 +52,10 @@ func (streamer *jobStreamer) announceJobs(orgID, dashboardURL string, jobs []tra
 	}
 
 	for _, job := range jobs {
+		if job.jobID == "" {
+			continue
+		}
+
 		line := fmt.Sprintf(streamStatusFormat, job.workspaceName, job.jobID, job.status)
 		runURL := formatRunURL(dashboardURL, orgID, job.workspaceID, job.jobID)
 		if runURL != "" {
@@ -95,7 +99,8 @@ func (streamer *jobStreamer) flushInitialJobs(
 	jobs []trackedJob,
 ) {
 	for _, job := range jobs {
-		if job.status != reconcile.StatusRunning && !isTerminalStatus(job.status) {
+		if job.jobID == "" ||
+			(job.status != reconcile.StatusRunning && !isTerminalStatus(job.status)) {
 			continue
 		}
 

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,8 +17,9 @@ import (
 )
 
 const (
-	prCommentFormat   = "pr-%d"
-	allowDestroyLabel = "allow-destroy"
+	prCommentFormat           = "pr-%d"
+	allowDestroyLabel         = "allow-destroy"
+	minCoupledDestroyingCount = 2
 )
 
 var (
@@ -26,6 +29,9 @@ var (
 	errTerrakubeRunFailed     = errors.New("one or more Terrakube runs did not succeed")
 	errDestructivePlanBlocked = errors.New(
 		"plan destroys resources without the allow-destroy label",
+	)
+	errCoupledDestroyBlocked = errors.New(
+		"plan destroys resources in both upstream and downstream workspaces; split teardown into separate pull requests",
 	)
 )
 
@@ -149,7 +155,7 @@ func (service Service) Plan(ctx context.Context, request PlanRequest) error {
 		return err
 	}
 
-	return service.publishAndFinishPRPlans(ctx, comment, cfg, headSHA, jobs)
+	return service.publishAndFinishPRPlans(ctx, comment, cfg, headSHA, headLoaded.targets, jobs)
 }
 
 func (service Service) finishEmptyPRPlan(
@@ -550,6 +556,7 @@ func (service Service) publishAndFinishPRPlans(
 	comment *planComment,
 	cfg planConfig,
 	headSHA string,
+	headTargets []Target,
 	jobs []trackedJob,
 ) error {
 	polling := jobPolling{
@@ -571,27 +578,30 @@ func (service Service) publishAndFinishPRPlans(
 	}
 
 	result := failedJobsError(ctx, jobs)
+	var coupledPairs []coupledDestroyPair
+	var destroyBlocked bool
 	heading := planCommentHeading
 	if result != nil {
 		if link := service.deps.Environment("TERRAKUBE_PLAN_RUN_URL"); link != "" {
 			heading += " [❌ Plan failed](" + link + ")"
 		}
 	} else {
-		destroyErr, blocked := destructiveJobsError(ctx, comment, jobs)
-		if blocked {
-			result = destroyErr
-		} else if destroyErr != nil {
-			return destroyErr
+		var gateErr error
+		var fatalErr error
+		coupledPairs, destroyBlocked, gateErr, fatalErr = evaluatePlanGates(
+			ctx,
+			comment,
+			headTargets,
+			jobs,
+		)
+		if fatalErr != nil {
+			return fatalErr
 		}
+
+		result = gateErr
 	}
 
-	pages := renderPlanResults(
-		heading,
-		headSHA,
-		cfg,
-		jobs,
-		errors.Is(result, errDestructivePlanBlocked),
-	)
+	pages := renderPlanResults(heading, headSHA, cfg, jobs, destroyBlocked, coupledPairs)
 	if err := writeStepSummary(
 		ctx,
 		service.deps.Environment,
@@ -605,6 +615,32 @@ func (service Service) publishAndFinishPRPlans(
 	}
 
 	return result
+}
+
+func evaluatePlanGates(
+	ctx context.Context,
+	comment *planComment,
+	headTargets []Target,
+	jobs []trackedJob,
+) ([]coupledDestroyPair, bool, error, error) {
+	coupledPairs, coupledErr := coupledDestroyError(ctx, headTargets, jobs)
+	destroyErr, destroyBlocked := destructiveJobsError(ctx, comment, jobs)
+
+	switch {
+	case coupledErr != nil && destroyBlocked:
+		combined := errors.Join(coupledErr, destroyErr)
+		slog.WarnContext(ctx, "Terrakube plan blocked by multiple gates", "err", combined)
+
+		return coupledPairs, destroyBlocked, combined, nil
+	case coupledErr != nil:
+		return coupledPairs, destroyBlocked, coupledErr, nil
+	case destroyBlocked:
+		return coupledPairs, destroyBlocked, destroyErr, nil
+	case destroyErr != nil:
+		return nil, false, nil, destroyErr
+	default:
+		return nil, false, nil, nil
+	}
 }
 
 type jobPolling struct {
@@ -670,7 +706,7 @@ func (service Service) pollActiveJobsOnce(
 	streamer *jobStreamer,
 ) error {
 	for index := range jobs {
-		if isTerminalStatus(jobs[index].status) {
+		if jobs[index].jobID == "" || isTerminalStatus(jobs[index].status) {
 			continue
 		}
 
@@ -710,7 +746,7 @@ func countPendingJobs(ctx context.Context, jobs []trackedJob) (int, error) {
 	pending := 0
 
 	for _, job := range jobs {
-		if isTerminalStatus(job.status) {
+		if job.jobID == "" || isTerminalStatus(job.status) {
 			continue
 		}
 
@@ -809,4 +845,85 @@ func destructiveJobsError(
 	)
 
 	return fmt.Errorf("%w: %s", errDestructivePlanBlocked, summary), true
+}
+
+type coupledDestroyPair struct {
+	downstream string
+	upstream   string
+}
+
+func coupledDestroyError(
+	ctx context.Context,
+	targets []Target,
+	jobs []trackedJob,
+) ([]coupledDestroyPair, error) {
+	destroying := make(map[string]bool)
+
+	for _, job := range jobs {
+		if job.counts.hasCounts && job.counts.destroy > 0 {
+			destroying[job.workspaceName] = true
+		}
+	}
+
+	if len(destroying) < minCoupledDestroyingCount {
+		return nil, nil
+	}
+
+	byName := make(map[string]Target, len(targets))
+	for _, target := range targets {
+		byName[target.Name] = target
+	}
+
+	var pairs []coupledDestroyPair
+
+	for _, downstream := range slices.Sorted(maps.Keys(destroying)) {
+		ancestors := transitiveUpstreams(downstream, byName)
+		for _, upstream := range slices.Sorted(maps.Keys(ancestors)) {
+			if destroying[upstream] {
+				pairs = append(
+					pairs,
+					coupledDestroyPair{downstream: downstream, upstream: upstream},
+				)
+			}
+		}
+	}
+
+	if len(pairs) == 0 {
+		return nil, nil
+	}
+
+	labels := make([]string, 0, len(pairs))
+	for _, pair := range pairs {
+		labels = append(labels, pair.downstream+" -> "+pair.upstream)
+	}
+
+	summary := strings.Join(labels, ", ")
+	slog.WarnContext(
+		ctx,
+		"Terrakube plan destroys coupled upstream and downstream workspaces",
+		"pairs",
+		summary,
+		"err",
+		errCoupledDestroyBlocked,
+	)
+
+	return pairs, fmt.Errorf("%w: %s", errCoupledDestroyBlocked, summary)
+}
+
+func transitiveUpstreams(start string, byName map[string]Target) map[string]bool {
+	visited := map[string]bool{}
+	queue := slices.Clone(byName[start].DependsOn)
+
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		if visited[current] {
+			continue
+		}
+
+		visited[current] = true
+		queue = append(queue, byName[current].DependsOn...)
+	}
+
+	return visited
 }
