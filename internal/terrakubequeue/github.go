@@ -14,6 +14,7 @@ import (
 const (
 	githubUserAgentValue       = "tofu-workflows"
 	githubCommentsPerPage      = 100
+	githubStatusesPerPage      = 100
 	githubMaxCommentPages      = 100
 	githubClosedState          = "closed"
 	githubOpenState            = "open"
@@ -620,26 +621,34 @@ func (client githubClient) createCommitStatus(
 }
 
 func (client githubClient) commitStatusIsPending(ctx context.Context, sha string) (bool, error) {
-	combined, _, err := client.api.Repositories.GetCombinedStatus(
-		ctx,
-		client.owner,
-		client.repo,
-		sha,
-		nil,
-	)
-	if err != nil {
-		slog.ErrorContext(ctx, "read GitHub commit status", "commit", sha, "err", err)
+	opts := &github.ListOptions{PerPage: githubStatusesPerPage}
 
-		return false, fmt.Errorf("read commit status on %s: %w", sha, err)
-	}
+	for {
+		combined, resp, err := client.api.Repositories.GetCombinedStatus(
+			ctx,
+			client.owner,
+			client.repo,
+			sha,
+			opts,
+		)
+		if err != nil {
+			slog.ErrorContext(ctx, "read GitHub commit status", "commit", sha, "err", err)
 
-	for _, status := range combined.Statuses {
-		if status.GetContext() == commitStatusContext {
-			return strings.EqualFold(status.GetState(), commitStatusPending), nil
+			return false, fmt.Errorf("read commit status on %s: %w", sha, err)
 		}
-	}
 
-	return false, nil
+		for _, status := range combined.Statuses {
+			if status.GetContext() == commitStatusContext {
+				return strings.EqualFold(status.GetState(), commitStatusPending), nil
+			}
+		}
+
+		if resp.NextPage == 0 {
+			return false, nil
+		}
+
+		opts.Page = resp.NextPage
+	}
 }
 
 type workflowDispatchPayload struct {
