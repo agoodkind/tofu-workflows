@@ -17,6 +17,7 @@ on:
 
 jobs:
   release:
+    name: CLI
     uses: agoodkind/go-makefile/.github/workflows/_release.yml@main
     permissions:
       contents: write

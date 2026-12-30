@@ -1,5 +1,5 @@
 # This workflow approves non-major Renovate pull requests in this repository so Renovate can merge them.
-name: Auto-approve dependency updates
+name: Renovate
 
 on:
   pull_request:
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   approve:
-    name: Approve non-major Renovate pull request
+    name: Approve non-major updates
     # Goodkind Dependency Updater (goodkind-io-dependencies-updater[bot]) is GitHub user ID 367233941.
     if: >-
       github.event.pull_request.user.id == 367233941 &&

@@ -1,5 +1,5 @@
 # This workflow checks container image and binary releases with Renovate and opens auto-merging pull requests.
-name: Dependency releases
+name: Dependencies
 
 on:
   schedule:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   propose:
-    name: Open dependency update pull requests
+    name: Open Renovate PRs
     # GitHub releases this App key only to jobs running on main.
     environment: image-updates
     runs-on: ubuntu-latest

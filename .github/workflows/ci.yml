@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   actions:
+    name: Test CLI setup
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -25,6 +26,7 @@ jobs:
           TOFU_WORKFLOWS: ${{ steps.setup.outputs.binary }}
 
   go:
+    name: Go
     uses: agoodkind/go-makefile/.github/workflows/_ci.yml@main
     secrets: inherit
     permissions:
