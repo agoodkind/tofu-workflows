@@ -1,0 +1,24 @@
+{{define "heading"}}### {{.Title}} (`{{.Commit}}`)
+
+{{end}}
+{{define "failedPlan"}} [❌ Plan failed]({{.}}){{end}}
+{{define "emptyPlan"}}{{template "heading" .}}Commit `{{.Commit}}` affects zero enrolled workspaces.
+{{end}}
+
+{{define "destroyWarning" -}}
+> ⛔ **This plan would destroy {{.Total}} resource{{if ne .Total 1}}s{{end}}!**{{"  "}}
+> The pull request requires the `{{.Label}}` label.
+
+{{end}}
+{{define "coupledWarning" -}}
+> ⛔ **This plan destroys resources in both upstream and downstream workspaces!**{{"  "}}
+> Static `depends_on` ordering applies upstream workspaces before downstream workspaces, which can revoke permissions or infrastructure needed during downstream teardown. Split teardown into separate pull requests (destroy downstream first, then upstream): {{range $i, $pair := .}}{{if $i}}, {{end}}`{{$pair.Downstream}}` depends on `{{$pair.Upstream}}`{{end}}.
+
+{{end}}
+
+{{define "partHeading"}}**Part {{.}}**
+{{end}}
+{{define "continue"}}
+
+[Continue to part {{.Number}}](#issuecomment-{{.ID}})
+{{end}}

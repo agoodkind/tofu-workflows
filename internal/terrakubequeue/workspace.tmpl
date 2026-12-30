@@ -1,0 +1,34 @@
+{{define "tableStart"}}<table>
+<tr><th>Workspace</th><th>Changes</th><th>Run</th></tr>
+{{end}}
+{{define "tableEnd"}}</table>
+{{end}}
+
+{{define "row" -}}
+<tr><td><code>{{.Name | html}}</code></td><td valign="top">{{template "changes" .}}</td><td valign="top">
+{{- if .URL}}{{template "runLink" .}}{{else if .JobID}}<code>#{{.JobID | html}}</code>{{else}}-{{end -}}
+</td></tr>
+{{end}}
+
+{{define "changes" -}}
+{{if .Status}}{{.Status | html}}{{end -}}
+{{if .Imported}}📥 import:{{.Imported}}{{end -}}
+{{if .Add}}{{if .Imported}}&emsp;{{end}}🟢 +{{.Add}}{{end -}}
+{{if .Change}}{{if or .Imported .Add}}&emsp;{{end}}🟡 ~{{.Change}}{{end -}}
+{{if .Destroy}}{{if or .Imported .Add .Change}}&emsp;{{end}}🔴 <strong>-{{.Destroy}}</strong>{{end -}}
+{{end}}
+
+{{define "runLink"}}<a href="{{.URL | html}}">View Terrakube run #{{.JobID | html}}</a>{{end}}
+
+{{define "detailsStart"}}
+<details><summary><code>{{.Name | html}}</code></summary>
+
+{{if .URL}}{{template "runLink" .}}
+
+{{end}}{{.Fence}}{{.Language}}
+{{end}}
+{{define "detailsEnd"}}
+{{.}}
+
+</details>
+{{end}}

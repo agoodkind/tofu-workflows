@@ -499,7 +499,8 @@ func (runner *dagRunner) publishComments(ctx context.Context, final bool) error 
 	runner.prTarget.mainPlan.series.deferCleanup = !final
 	runner.prTarget.apply.series.deferCleanup = !final
 
-	runner.mainPages = renderJobComment(
+	var err error
+	runner.mainPages, err = renderJobComment(
 		mainPlanMarker,
 		mainPlanHeading,
 		runKindPlan,
@@ -508,7 +509,11 @@ func (runner *dagRunner) publishComments(ctx context.Context, final bool) error 
 		runner.cfg.organization,
 		plans,
 	)
-	runner.applyPages = renderJobComment(
+	if err != nil {
+		return err
+	}
+
+	runner.applyPages, err = renderJobComment(
 		applyCommentMarker,
 		applyCommentHeading,
 		runKindApply,
@@ -517,6 +522,10 @@ func (runner *dagRunner) publishComments(ctx context.Context, final bool) error 
 		runner.cfg.organization,
 		applies,
 	)
+	if err != nil {
+		return err
+	}
+
 	if err := runner.prTarget.publish(
 		ctx,
 		&runner.prTarget.mainPlan,

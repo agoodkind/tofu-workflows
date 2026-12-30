@@ -35,7 +35,18 @@ func TestPlanCommentSharesSpaceAcrossWorkspaces(t *testing.T) {
 	check := func() {
 		t.Helper()
 
-		pages := renderPlanResults(planCommentHeading, "abc1234", planConfig{}, jobs, false, nil)
+		pages, renderErr := renderPlanResults(
+			planCommentHeading,
+			"abc1234",
+			planConfig{},
+			jobs,
+			false,
+			nil,
+		)
+		if renderErr != nil {
+			t.Fatal(renderErr)
+		}
+
 		if len(pages) != 1 {
 			t.Fatalf("got %d comments for a plan that fits in one", len(pages))
 		}
@@ -88,18 +99,27 @@ func TestPlanCommentsKeepCompleteResourcesAndOversizedFields(t *testing.T) {
 	for _, size := range []int{31000, 135000} {
 		value := strings.Repeat("界", size/3)
 		actions := resource("one", value) + "\n\n" + resource("two", value)
-		job := changedWorkspace("network", actions)
-		pages := renderPlanResults(
+		job := changedWorkspace("network & dns", actions)
+		job.workspaceID = submitTestAlphaWSID
+		job.jobID = "41"
+		pages, renderErr := renderPlanResults(
 			planCommentHeading,
 			"abc1234",
-			planConfig{},
+			planConfig{dashboardURL: testDashboardURL, organization: submitTestOrgID},
 			[]trackedJob{job},
 			false,
 			nil,
 		)
+		if renderErr != nil {
+			t.Fatal(renderErr)
+		}
 
 		if len(pages) < 2 || !strings.Contains(pages[0], "example.one") {
 			t.Fatal("expected the diff to start below the table and continue in linked comments")
+		}
+
+		if !strings.Contains(pages[0], "<td><code>network &amp; dns</code></td>") {
+			t.Fatal("the table must escape the workspace name")
 		}
 
 		if size < maxCommentBytes &&
@@ -112,7 +132,17 @@ func TestPlanCommentsKeepCompleteResourcesAndOversizedFields(t *testing.T) {
 
 		var collected strings.Builder
 
+		linkBeforeDiff := submitTestAlphaWSID + `/runs/41">View Terrakube run #41</a>` + "\n\n```diff"
+
 		for _, page := range pages {
+			if !strings.Contains(page, "<summary><code>network &amp; dns</code></summary>") {
+				t.Fatal("each part must escape the workspace name")
+			}
+
+			if !strings.Contains(page, linkBeforeDiff) {
+				t.Fatal("each part of the diff needs its workspace run link")
+			}
+
 			if !utf8.ValidString(page) || len(page)+continuationOverhead > maxCommentBytes ||
 				strings.Count(page, "<details>") != strings.Count(page, "</details>") {
 				t.Fatalf("invalid comment with %d bytes", len(page))

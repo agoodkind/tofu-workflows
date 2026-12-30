@@ -163,7 +163,11 @@ func (service Service) finishEmptyPRPlan(
 	comment *planComment,
 	headSHA string,
 ) error {
-	emptyBody := renderEmptyPlanComment(headSHA)
+	emptyBody, err := renderEmptyPlanComment(headSHA)
+	if err != nil {
+		return err
+	}
+
 	if err := writeStepSummary(ctx, service.deps.Environment, emptyBody); err != nil {
 		return err
 	}
@@ -581,11 +585,7 @@ func (service Service) publishAndFinishPRPlans(
 	var coupledPairs []coupledDestroyPair
 	var destroyBlocked bool
 	heading := planCommentHeading
-	if result != nil {
-		if link := service.deps.Environment("TERRAKUBE_PLAN_RUN_URL"); link != "" {
-			heading += " [❌ Plan failed](" + link + ")"
-		}
-	} else {
+	if result == nil {
 		var gateErr error
 		var fatalErr error
 		coupledPairs, destroyBlocked, gateErr, fatalErr = evaluatePlanGates(
@@ -599,9 +599,20 @@ func (service Service) publishAndFinishPRPlans(
 		}
 
 		result = gateErr
+	} else if link := service.deps.Environment("TERRAKUBE_PLAN_RUN_URL"); link != "" {
+		failure, err := renderTemplate("failedPlan", link)
+		if err != nil {
+			return err
+		}
+
+		heading += failure
 	}
 
-	pages := renderPlanResults(heading, headSHA, cfg, jobs, destroyBlocked, coupledPairs)
+	pages, err := renderPlanResults(heading, headSHA, cfg, jobs, destroyBlocked, coupledPairs)
+	if err != nil {
+		return err
+	}
+
 	if err := writeStepSummary(
 		ctx,
 		service.deps.Environment,

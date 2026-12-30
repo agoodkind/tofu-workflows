@@ -40,7 +40,7 @@ func (series *commentSeries) publish(
 		return 0, errMissingComment
 	}
 
-	prefix := strings.TrimSuffix(marker, " -->") + "-part:"
+	prefix := strings.TrimSuffix(marker, markerEnd) + "-part:"
 	if series.parts == nil {
 		if err := series.load(ctx, client, prNumber, primaryID, prefix); err != nil {
 			return 0, err
@@ -56,7 +56,11 @@ func (series *commentSeries) publish(
 
 	// Publish each destination before linking to it. The final edit clears the run marker.
 	for index := len(pages) - 1; index >= 0; index-- {
-		body := series.linkedBody(pages, index, prefix)
+		body, err := series.linkedBody(pages, index, prefix)
+		if err != nil {
+			return 0, err
+		}
+
 		part := series.parts[index]
 		if part.body == body {
 			continue
@@ -79,22 +83,26 @@ func (series *commentSeries) publish(
 	return series.parts[0].id, nil
 }
 
-func (series *commentSeries) linkedBody(pages []string, index int, prefix string) string {
+func (series *commentSeries) linkedBody(pages []string, index int, prefix string) (string, error) {
 	partNumber := index + 1
 	body := pages[index]
 	if index > 0 {
-		body = fmt.Sprintf("%s%d -->\n%s", prefix, partNumber, body)
+		body = prefix + strconv.Itoa(partNumber) + markerEnd + "\n" + body
 	}
 
 	if index+1 < len(pages) {
-		body += fmt.Sprintf(
-			"\n\n[Continue to part %d](#issuecomment-%d)\n",
-			partNumber+1,
-			series.parts[index+1].id,
+		link, err := renderTemplate(
+			"continue",
+			continuationLink{partNumber + 1, series.parts[index+1].id},
 		)
+		if err != nil {
+			return "", err
+		}
+
+		body += link
 	}
 
-	return body
+	return body, nil
 }
 
 func (series *commentSeries) load(
@@ -120,7 +128,7 @@ func (series *commentSeries) load(
 				return true
 			}
 
-			number, matches = strings.CutSuffix(number, " -->")
+			number, matches = strings.CutSuffix(number, markerEnd)
 			page, err := strconv.Atoi(number)
 			if matches && err == nil && page > 1 {
 				parts[page-1] = commentPart{id: comment.GetID(), body: comment.GetBody()}
