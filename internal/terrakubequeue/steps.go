@@ -81,6 +81,8 @@ func (stream *jobStreamer) updateStep(
 	row *trackedJob,
 	kind runKind,
 ) error {
+	row.diagnostics = job.diagnostics
+	row.diagnostics.steps = stepStatuses(steps)
 	if row.output != "" {
 		return nil
 	}

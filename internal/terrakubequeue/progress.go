@@ -119,11 +119,19 @@ func (comment *planComment) progress(
 		marker += "\n" + comment.owner
 	}
 
-	pages, err := renderJobComment(
-		marker,
-		planCommentHeading,
+	header, err := renderTemplate(
+		"heading",
+		headingData{planCommentHeading, shortCommitSHA(headSHA)},
+	)
+	if err != nil {
+		return err
+	}
+
+	first := marker + "\n" + header + stackNotice(cfg.baseBranch)
+	pages, err := renderComments(
+		first,
+		header,
 		runKindPlan,
-		headSHA,
 		cfg.dashboardURL,
 		cfg.organization,
 		jobs,

@@ -20,7 +20,7 @@ const (
 	streamNewline        = "\n"
 	streamStatusFormat   = "[%s] Run #%s status: %s"
 	streamStatusURLTrail = " (%s)"
-	streamWaitFormat     = "Waiting %dm for Terrakube to start %d %s.\n"
+	streamWaitFormat     = "After %dm, %s\n"
 	streamStepHeaderFmt  = "==> [%s] Run #%s - %s\n"
 	retryApplyGuidance   = "Start a new apply directly in Terrakube on the latest main commit " +
 		"(do not re-run this GitHub Actions workflow):"
@@ -146,24 +146,9 @@ func (streamer *jobStreamer) reportWaiting(jobs []trackedJob, elapsed time.Durat
 	}
 
 	streamer.lastMinute = minutes
-	waiting := 0
-
-	for _, job := range jobs {
-		if job.status == reconcile.StatusPending || job.status == reconcile.StatusQueue {
-			waiting++
-		}
+	if summary := queueSummary(jobs); summary != "" {
+		streamer.write(fmt.Sprintf(streamWaitFormat, minutes, summary))
 	}
-
-	if waiting == 0 {
-		return
-	}
-
-	label := "workspaces"
-	if waiting == 1 {
-		label = "workspace"
-	}
-
-	streamer.write(fmt.Sprintf(streamWaitFormat, minutes, waiting, label))
 }
 
 func (streamer *jobStreamer) flushInitialJobs(

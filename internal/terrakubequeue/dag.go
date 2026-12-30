@@ -172,6 +172,7 @@ func (runner *dagRunner) execute(ctx context.Context) error {
 			return err
 		}
 
+		runner.propagateBlockedNodes()
 		pendingCount := runner.countPendingNodes()
 		if activeCount == 0 && pendingCount == 0 {
 			return nil
@@ -213,18 +214,20 @@ func (runner *dagRunner) propagateBlockedNodes() {
 				continue
 			}
 
-			reason := fmt.Sprintf("upstream %s did not succeed", blocker)
-			runner.markBlocked(
-				index,
-				reason,
-				fmt.Errorf(
-					"%w: %s waits for %s at %s",
-					errUpstreamBlocked,
-					runner.nodes[index].target.Name,
+			parent := runner.nodes[runner.nodeIndex[blocker]].job
+			reason := parent.blockedReason
+			if reason == "" {
+				reason = fmt.Sprintf(
+					"%s. Run #%s %s. Inspect the logs before queuing a new apply for %s on the latest main commit",
 					blocker,
-					shortSHA(runner.headSHA),
-				),
-			)
+					parent.jobID,
+					parent.status,
+					blocker,
+				)
+			}
+
+			reason = runner.nodes[index].target.Name + " waits for " + reason
+			runner.markBlocked(index, reason, fmt.Errorf("%s. %w", reason, errUpstreamBlocked))
 			changed = true
 		}
 	}
@@ -359,6 +362,7 @@ func (runner *dagRunner) processReadyNode(ctx context.Context, index int) error 
 }
 
 func (runner *dagRunner) recordSubmittedJob(ctx context.Context, index int, job trackedJob) {
+	job.diagnostics.observe(job.status, time.Now())
 	runner.nodes[index].job = job
 	runner.nodes[index].plan = trackedJob{
 		workspaceName: job.workspaceName,

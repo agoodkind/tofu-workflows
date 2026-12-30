@@ -101,6 +101,8 @@ type identifier struct {
 }
 
 type attributes struct {
+	DispatchLastError               string           `json:"dispatchLastError,omitempty"`
+	UpdatedDate                     json.RawMessage  `json:"updatedDate,omitempty"`
 	Via                             string           `json:"via,omitempty"`
 	Comments                        string           `json:"comments,omitempty"`
 	Template                        string           `json:"templateReference,omitempty"`
@@ -354,9 +356,17 @@ func (client apiClient) lookupByComment(
 	return jobs, nil
 }
 
-func (client apiClient) getJob(ctx context.Context, jobID string) (reconcile.Job, error) {
+type jobSnapshot struct {
+	ID                string
+	Status            reconcile.Status
+	Commit            string
+	DispatchLastError string
+	UpdatedDate       json.RawMessage
+}
+
+func (client apiClient) getJob(ctx context.Context, jobID string) (jobSnapshot, error) {
 	if !validJobID(jobID) {
-		return reconcile.Job{}, errUnexpectedJob
+		return jobSnapshot{}, errUnexpectedJob
 	}
 
 	var response envelope[resource]
@@ -368,17 +378,19 @@ func (client apiClient) getJob(ctx context.Context, jobID string) (reconcile.Job
 		nil,
 		&response,
 	); err != nil {
-		return reconcile.Job{}, err
+		return jobSnapshot{}, err
 	}
 
 	if response.Data.Type != jobType || response.Data.ID != jobID {
-		return reconcile.Job{}, errUnexpectedJob
+		return jobSnapshot{}, errUnexpectedJob
 	}
 
-	return reconcile.Job{
-		ID:     response.Data.ID,
-		Status: response.Data.Attributes.Status,
-		Commit: response.Data.Attributes.Commit,
+	return jobSnapshot{
+		ID:                response.Data.ID,
+		DispatchLastError: response.Data.Attributes.DispatchLastError,
+		UpdatedDate:       response.Data.Attributes.UpdatedDate,
+		Status:            response.Data.Attributes.Status,
+		Commit:            response.Data.Attributes.Commit,
 	}, nil
 }
 

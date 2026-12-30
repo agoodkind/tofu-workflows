@@ -18,6 +18,7 @@ type detailsHeader struct {
 	workspaceRun
 
 	Fence, Language string
+	Lookup          string
 }
 
 func renderComments(
@@ -28,6 +29,10 @@ func renderComments(
 	orgID string,
 	jobs []trackedJob,
 ) ([]string, error) {
+	if summary := queueSummary(jobs); summary != "" {
+		first += summary + "\n\n"
+	}
+
 	tableStart, err := renderTemplate("tableStart", "")
 	if err != nil {
 		return nil, err
@@ -60,7 +65,17 @@ func renderComments(
 			continue
 		}
 
-		header := detailsHeader{job.run(dashboardURL, orgID), safeCodeFence(content), language}
+		lookup := ""
+		if job.status == reconcile.StatusFailed && validJobID(job.jobID) {
+			lookup = job.logLookup(dashboardURL)
+		}
+
+		header := detailsHeader{
+			job.run(dashboardURL, orgID),
+			safeCodeFence(content),
+			language,
+			lookup,
+		}
 		start, err := renderTemplate("detailsStart", header)
 		if err != nil {
 			return nil, err
@@ -73,14 +88,10 @@ func renderComments(
 
 		section := workspaceSection{start: start, content: content, end: end}
 
-		// Keep the final error when a job log exceeds a full comment.
-		if language == codeFenceLangText {
+		// Split failures across comments so every diagnostic line remains available.
+		if language == codeFenceLangText && job.status != reconcile.StatusFailed {
 			budget := logBudget - len(section.start) - len(section.end)
-			if job.status == reconcile.StatusFailed {
-				section.content = truncateFailedOutput(content, budget)
-			} else {
-				section.content = truncateOutput(content, budget)
-			}
+			section.content = truncateOutput(content, budget)
 		}
 
 		size += len(section.start) + len(section.content) + len(section.end)
