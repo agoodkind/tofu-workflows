@@ -12,7 +12,7 @@ FROM --platform=$BUILDPLATFORM docker.io/library/eclipse-temurin:27-jdk@sha256:a
 WORKDIR /build
 COPY --from=executor /workspace/BOOT-INF/ ./BOOT-INF/
 COPY terrakube/ClusterStatePathService.java terrakube/ClusterStatePathTest.java ./
-RUN javac -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d . ClusterStatePathService.java ClusterStatePathTest.java
+RUN javac --release 21 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d . ClusterStatePathService.java ClusterStatePathTest.java
 RUN java -cp '.:BOOT-INF/classes:BOOT-INF/lib/*' test.ClusterStatePathTest
 
 FROM executor
