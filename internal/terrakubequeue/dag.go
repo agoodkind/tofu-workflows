@@ -22,6 +22,7 @@ const (
 )
 
 type dagNode struct {
+	report     *releaseReport
 	target     Target
 	state      dagNodeState
 	job        trackedJob
@@ -75,7 +76,10 @@ func (service Service) runCommitDAG(
 		return err
 	}
 
+	runner.startReports(ctx)
 	if err := runner.execute(ctx); err != nil {
+		runner.interruptReports(ctx)
+
 		return err
 	}
 
@@ -178,7 +182,8 @@ func (runner *dagRunner) execute(ctx context.Context) error {
 			return nil
 		}
 
-		if !runner.commentPR && !runner.hasInCommitEdges && pendingCount == 0 {
+		if !runner.commentPR && !runner.hasInCommitEdges && pendingCount == 0 &&
+			!runner.hasReports() {
 			return nil
 		}
 
@@ -315,6 +320,7 @@ func (runner *dagRunner) processReadyNode(ctx context.Context, index int) error 
 		runner.nodes[index].job = skippedJob
 		runner.nodes[index].plan = skippedJob
 		runner.nodes[index].apply = skippedJob
+		runner.publishReport(ctx, index)
 
 		return nil
 	}
@@ -384,6 +390,8 @@ func (runner *dagRunner) recordSubmittedJob(ctx context.Context, index int, job 
 	} else {
 		runner.nodes[index].state = nodeSubmitted
 	}
+
+	runner.publishReport(ctx, index)
 }
 
 func (runner *dagRunner) markBlocked(index int, reason string, err error) {
@@ -453,6 +461,8 @@ func (runner *dagRunner) pollActiveOnce(ctx context.Context) error {
 		if runner.nodes[index].state == nodeSubmitted && isTerminalStatus(jobs[index].status) {
 			runner.nodes[index].state = terminalNodeState(jobs[index].status)
 		}
+
+		runner.publishReport(ctx, index)
 	}
 
 	runner.streamer.reportWaiting(jobs, time.Since(runner.started))
@@ -548,6 +558,10 @@ func (runner *dagRunner) publishComments(ctx context.Context, final bool) error 
 }
 
 func (runner *dagRunner) finish(ctx context.Context) error {
+	for index := range runner.nodes {
+		runner.publishReport(ctx, index)
+	}
+
 	jobs, _, _ := runner.snapshotTracked()
 
 	if runner.commentPR {

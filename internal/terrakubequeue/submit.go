@@ -138,6 +138,7 @@ type commitStep struct {
 }
 
 type submitConfig struct {
+	releases       *releaseReports
 	baseURL        string
 	organization   string
 	template       string
@@ -192,6 +193,7 @@ func (service Service) Submit(ctx context.Context, checkout, base, head string) 
 		return err
 	}
 
+	cfg.releases = service.releaseReports(loaded.apps)
 	targets := enabledDirectTargets(loaded.targets)
 	if len(targets) == 0 {
 		return nil
@@ -240,11 +242,13 @@ func (service Service) Submit(ctx context.Context, checkout, base, head string) 
 			step,
 			commentPR,
 		); err != nil {
-			return err
+			slog.ErrorContext(ctx, "submit Terrakube commit", "commit", step.head, "err", err)
+
+			return errors.Join(err, cfg.releases.err())
 		}
 	}
 
-	return nil
+	return cfg.releases.err()
 }
 
 func (service Service) shouldCommentPR(ctx context.Context) (bool, error) {
