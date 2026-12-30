@@ -24,6 +24,7 @@ const (
 	httpsScheme              = "https"
 	workspaceType            = "workspace"
 	jobCommentPrefix         = "deployment-main-"
+	jobViaGitHubActions      = "GitHub Actions"
 	organizationAPIPath      = "/organization/"
 	jobAPIPath               = "/job"
 	jobByIDPathFormat        = jobAPIPath + "/%s"
@@ -100,6 +101,7 @@ type identifier struct {
 }
 
 type attributes struct {
+	Via                             string           `json:"via,omitempty"`
 	Comments                        string           `json:"comments,omitempty"`
 	Template                        string           `json:"templateReference,omitempty"`
 	Status                          reconcile.Status `json:"status,omitempty"`
@@ -565,6 +567,8 @@ func (client apiClient) submitRecord(
 	ctx context.Context,
 	record resource,
 ) (reconcile.Job, error) {
+	record.Attributes.Via = jobViaGitHubActions
+
 	data, err := json.Marshal(envelope[resource]{Data: record})
 	if err != nil {
 		slog.ErrorContext(ctx, "encode Terrakube job", "error", err)

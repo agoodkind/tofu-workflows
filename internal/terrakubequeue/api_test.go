@@ -2,6 +2,7 @@ package terrakubequeue
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -190,6 +191,45 @@ func TestGetReturnsErrorWhenAllAttemptsReturnBadGateway(t *testing.T) {
 
 	if attempts != maxGetAttempts {
 		t.Errorf("attempt count = %d, want %d", attempts, maxGetAttempts)
+	}
+}
+
+func TestJobSubmissionsReportGitHubActions(t *testing.T) {
+	client := newRetryTestClient(func(req *http.Request) (*http.Response, error) {
+		var payload struct {
+			Data struct {
+				Attributes map[string]string `json:"attributes"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			return nil, err
+		}
+
+		if via := payload.Data.Attributes["via"]; via != "GitHub Actions" {
+			t.Errorf("%s %s: via = %q, want GitHub Actions", req.Method, req.URL.Path, via)
+		}
+
+		return &http.Response{
+			StatusCode: http.StatusCreated,
+			Body:       io.NopCloser(strings.NewReader(retryTestJobBody)),
+		}, nil
+	})
+
+	if _, err := client.Submit(t.Context(), retryTestCommitSHA); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := client.SubmitCommit(t.Context(), retryTestCommitSHA); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := client.submitPlanJob(
+		t.Context(),
+		"pr-42",
+		"feature",
+		retryTestCommitSHA,
+	); err != nil {
+		t.Fatal(err)
 	}
 }
 
