@@ -1,5 +1,5 @@
 # Test the executor's HTTP state override against the same libraries the image runs.
-name: Test Terrakube executor
+name: Terrakube CI
 
 on:
   pull_request:
@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   state:
+    name: Test state path
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

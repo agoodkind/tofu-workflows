@@ -1,4 +1,4 @@
-name: Publish Terrakube executor
+name: Terrakube release
 
 on:
   push:
@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   publish:
+    name: Publish executor image
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
