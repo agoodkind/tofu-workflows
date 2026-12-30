@@ -989,7 +989,7 @@ func TestPlanCancelsSupersededReusesMatchingUsesMergeBaseAndRendersCleanDiff(t *
 		planCommentMarker,
 		"### 🔍 Terrakube Plan (PR) (`" + prHead[:7] + "`)",
 		"<tr><th>Workspace</th><th>Changes</th><th>Run</th></tr>",
-		"</table>\n\n<details><summary><code>alpha</code></summary>\n\n```diff",
+		"</table>\n\n<details><summary><code>alpha</code></summary>\n\n<a href=\"",
 		`</td><td valign="top">🟢 +1</td>`,
 		testDashboardURL + "/organizations/" + submitTestOrgID + "/workspaces/" + submitTestAlphaWSID + "/runs/" + sub.id,
 		`+   resource "null_resource" "alpha" {}`,
@@ -1302,15 +1302,20 @@ func TestPlanReportsCompletedWorkspaceWhileAnotherIsPending(t *testing.T) {
 	polling := jobPolling{
 		plans: jobs,
 		progress: func() error {
-			body = renderJobComment(
+			pages, renderErr := renderJobComment(
 				planCommentMarker,
 				planCommentHeading,
 				runKindPlan,
 				"abc1234",
-				"",
+				testDashboardURL,
 				submitTestOrgID,
 				jobs,
-			)[0]
+			)
+			if renderErr != nil {
+				t.Fatal(renderErr)
+			}
+
+			body = pages[0]
 
 			return context.Canceled
 		},
@@ -1326,6 +1331,7 @@ func TestPlanReportsCompletedWorkspaceWhileAnotherIsPending(t *testing.T) {
 		`+   resource "null_resource" "ready"`,
 		"<td><code>beta</code></td>",
 		"⏳ Pending",
+		submitTestBetaWSID + `/runs/302">View Terrakube run #302</a>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q in %s", want, body)
@@ -1346,7 +1352,7 @@ func TestFailedMainPlanSkipsApply(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	body := renderJobComment(
+	pages, renderErr := renderJobComment(
 		applyCommentMarker,
 		applyCommentHeading,
 		runKindApply,
@@ -1354,7 +1360,12 @@ func TestFailedMainPlanSkipsApply(t *testing.T) {
 		"",
 		"",
 		polling.applies,
-	)[0]
+	)
+	if renderErr != nil {
+		t.Fatal(renderErr)
+	}
+
+	body := pages[0]
 	if !strings.Contains(body, "⏭️ Skipped") || strings.Contains(body, "<details>") {
 		t.Fatal(body)
 	}
@@ -1422,7 +1433,7 @@ func TestSubmitReportsPlanAndApplySeparately(t *testing.T) {
 
 			mergedAt := "2026-12-12T00:00:00Z"
 			ghMock := newMockGitHubHTTP()
-			const preview = planCommentMarker + "\nOriginal preview\n" + mainPlanMarker
+			preview := planCommentMarker + "\nOriginal preview\n" + mainPlanMarker
 			ghMock.comments = []mockGitHubComment{
 				{ID: 99, Body: preview},
 			}
@@ -1477,6 +1488,13 @@ func TestSubmitReportsPlanAndApplySeparately(t *testing.T) {
 			}
 
 			main, apply := ghMock.comments[1].Body, ghMock.comments[2].Body
+			for _, body := range []string{main, apply} {
+				if strings.Count(body, submitTestAlphaWSID+"/runs/") != 2 ||
+					strings.Count(body, submitTestBetaWSID+"/runs/") != 1 {
+					t.Fatalf("expected links in both rows and only the alpha output: %s", body)
+				}
+			}
+
 			if !strings.HasPrefix(main, mainPlanMarker) ||
 				!strings.Contains(main, "🟢 +1") ||
 				strings.Contains(main, "Apply complete!") {
@@ -1665,21 +1683,27 @@ func TestRenderJobCommentFormattingAndCounts(t *testing.T) {
 				},
 			}
 
-			rendered := renderPlanResults(
+			pages, renderErr := renderPlanResults(
 				planCommentHeading,
 				"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
 				planConfig{dashboardURL: testDashboardURL, organization: submitTestOrgID},
 				jobs,
 				true,
 				nil,
-			)[0]
+			)
+			if renderErr != nil {
+				t.Fatal(renderErr)
+			}
+
+			rendered := pages[0]
 
 			for _, want := range []string{
 				"### 🔍 Terrakube Plan (PR) (`a1b2c3d`)",
 				"This plan would destroy 3 resources!",
-				"</table>\n\n<details><summary><code>app-prod</code></summary>\n\n```diff\n",
+				"</table>\n\n<details><summary><code>app-prod</code></summary>\n\n<a href=\"",
+				`/runs/41">View Terrakube run #41</a>` + "\n\n```diff\n",
 				"📥 import:72&emsp;🟢 +1&emsp;🟡 ~2&emsp;🔴 <strong>-3</strong>",
-				`/runs/41">#41</a></td></tr>`,
+				`/runs/41">View Terrakube run #41</a></td></tr>`,
 				`<td valign="top">✅ No changes</td>`,
 			} {
 				if !strings.Contains(rendered, want) {
@@ -1810,7 +1834,7 @@ func TestRenderJobCommentFormattingAndCounts(t *testing.T) {
 				},
 			}
 
-			rendered := renderJobComment(
+			pages, renderErr := renderJobComment(
 				applyCommentMarker,
 				applyCommentHeading,
 				runKindApply,
@@ -1818,7 +1842,12 @@ func TestRenderJobCommentFormattingAndCounts(t *testing.T) {
 				"",
 				submitTestOrgID,
 				jobs,
-			)[0]
+			)
+			if renderErr != nil {
+				t.Fatal(renderErr)
+			}
+
+			rendered := pages[0]
 
 			for _, want := range []string{
 				"### 🚀 Terrakube Apply (Main) (`e4f5a6b`)",
@@ -2264,7 +2293,7 @@ func TestRenderJobCommentTruncation(t *testing.T) {
 				},
 			}
 
-			rendered := renderJobComment(
+			pages, renderErr := renderJobComment(
 				applyCommentMarker,
 				applyCommentHeading,
 				runKindApply,
@@ -2272,7 +2301,12 @@ func TestRenderJobCommentTruncation(t *testing.T) {
 				testDashboardURL,
 				submitTestOrgID,
 				jobs,
-			)[0]
+			)
+			if renderErr != nil {
+				t.Fatal(renderErr)
+			}
+
+			rendered := pages[0]
 
 			if len(rendered) > maxCommentBytes {
 				t.Fatalf("rendered length = %d, want <= %d", len(rendered), maxCommentBytes)
@@ -2283,6 +2317,7 @@ func TestRenderJobCommentTruncation(t *testing.T) {
 			}
 
 			for _, want := range []string{
+				`/runs/91">View Terrakube run #91</a>` + "\n\n```text\n",
 				"first-resource-line",
 				strings.TrimSpace(middleTruncationNotice),
 				"Error: failed to update virtual machine",
@@ -2316,7 +2351,7 @@ func TestRenderJobCommentTruncation(t *testing.T) {
 				},
 			}
 
-			rendered := renderJobComment(
+			pages, renderErr := renderJobComment(
 				applyCommentMarker,
 				applyCommentHeading,
 				runKindApply,
@@ -2324,7 +2359,12 @@ func TestRenderJobCommentTruncation(t *testing.T) {
 				testDashboardURL,
 				submitTestOrgID,
 				jobs,
-			)[0]
+			)
+			if renderErr != nil {
+				t.Fatal(renderErr)
+			}
+
+			rendered := pages[0]
 
 			if len(rendered) > maxCommentBytes {
 				t.Fatalf("rendered length = %d, want <= %d", len(rendered), maxCommentBytes)

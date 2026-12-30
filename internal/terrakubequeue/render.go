@@ -2,7 +2,6 @@ package terrakubequeue
 
 import (
 	"fmt"
-	"html"
 	"regexp"
 	"strconv"
 	"strings"
@@ -12,10 +11,7 @@ import (
 )
 
 const (
-	mainPlanMarker               = "<!-- terrakube-main-plan -->"
 	mainPlanHeading              = "📋 Terrakube Plan (Main)"
-	planCommentMarker            = "<!-- terrakube-plan -->"
-	applyCommentMarker           = "<!-- terrakube-apply -->"
 	planCommentHeading           = "🔍 Terrakube Plan (PR)"
 	applyCommentHeading          = "🚀 Terrakube Apply (Main)"
 	stepStatusNotExecuted        = "notExecuted"
@@ -377,7 +373,7 @@ func formatWorkspaceURL(dashboardURL, orgID, workspaceID string) string {
 }
 
 func formatRunURL(dashboardURL, orgID, workspaceID, jobID string) string {
-	if dashboardURL == "" {
+	if dashboardURL == "" || orgID == "" || workspaceID == "" || jobID == "" {
 		return ""
 	}
 
@@ -389,98 +385,35 @@ func formatRunURL(dashboardURL, orgID, workspaceID, jobID string) string {
 	)
 }
 
-func renderEmptyPlanComment(headSHA string) string {
-	short := shortCommitSHA(headSHA)
-
-	return fmt.Sprintf(
-		"%s\n### %s (`%s`)\n\nCommit `%s` affects zero enrolled workspaces.\n",
-		planCommentMarker,
-		planCommentHeading,
-		short,
-		short,
+func renderEmptyPlanComment(headSHA string) (string, error) {
+	body, err := renderTemplate(
+		"emptyPlan",
+		headingData{planCommentHeading, shortCommitSHA(headSHA)},
 	)
+	if err != nil {
+		return "", err
+	}
+
+	return planCommentMarker + "\n" + body, nil
 }
 
-func planWarning(jobs []trackedJob) string {
+func planWarning(jobs []trackedJob) (string, error) {
 	total := 0
 
 	for _, job := range jobs {
 		total += job.counts.destroy
 	}
 
-	unit := "resources"
-	if total == 1 {
-		unit = "resource"
-	}
-
-	return fmt.Sprintf(
-		"> ⛔ **This plan would destroy %d %s!**  \n> The pull request requires the `%s` label.\n\n",
-		total,
-		unit,
-		allowDestroyLabel,
-	)
+	return renderTemplate("destroyWarning", destroyWarning{total, allowDestroyLabel})
 }
 
-func coupledDestroyWarning(pairs []coupledDestroyPair) string {
-	labels := make([]string, 0, len(pairs))
+func coupledDestroyWarning(pairs []coupledDestroyPair) (string, error) {
+	dependencies := make([]dependencyWarning, 0, len(pairs))
 	for _, pair := range pairs {
-		labels = append(labels, fmt.Sprintf("`%s` depends on `%s`", pair.downstream, pair.upstream))
+		dependencies = append(dependencies, dependencyWarning{pair.downstream, pair.upstream})
 	}
 
-	return fmt.Sprintf(
-		"> ⛔ **This plan destroys resources in both upstream and downstream workspaces!**  \n"+
-			"> Static `depends_on` ordering applies upstream workspaces before downstream workspaces, "+
-			"which can revoke permissions or infrastructure needed during downstream teardown. "+
-			"Split teardown into separate pull requests (destroy downstream first, then upstream): %s.\n\n",
-		strings.Join(labels, ", "),
-	)
-}
-
-func stageChanges(job trackedJob, kind runKind) string {
-	if job.supersededBy != "" {
-		return "⏭️ Skipped (superseded by " + html.EscapeString(
-			shortCommitSHA(job.supersededBy),
-		) + ")"
-	}
-
-	if job.blockedReason != "" {
-		return "⛔ Blocked: " + html.EscapeString(job.blockedReason)
-	}
-
-	if job.skipped {
-		return "⏭️ Skipped"
-	}
-
-	if job.stateFailure != "" {
-		return emojiFailed + " " + html.EscapeString(job.stateFailure)
-	}
-
-	counts := job.counts
-	if job.status != reconcile.StatusCompleted || !counts.hasChanges() {
-		emoji, label := statusDisplay(job.status, kind, counts)
-
-		return html.EscapeString(formatStatusCell(emoji, label))
-	}
-
-	var changes []string
-
-	if counts.imported > 0 {
-		changes = append(changes, fmt.Sprintf("📥 import:%d", counts.imported))
-	}
-
-	if counts.add > 0 {
-		changes = append(changes, fmt.Sprintf("🟢 +%d", counts.add))
-	}
-
-	if counts.change > 0 {
-		changes = append(changes, fmt.Sprintf("🟡 ~%d", counts.change))
-	}
-
-	if counts.destroy > 0 {
-		changes = append(changes, fmt.Sprintf("🔴 <strong>-%d</strong>", counts.destroy))
-	}
-
-	return strings.Join(changes, "&emsp;")
+	return renderTemplate("coupledWarning", dependencies)
 }
 
 func renderPlanResults(
@@ -490,22 +423,32 @@ func renderPlanResults(
 	jobs []trackedJob,
 	blocked bool,
 	coupledPairs []coupledDestroyPair,
-) []string {
-	header := commentHeading(heading, headSHA)
+) ([]string, error) {
+	header, err := renderTemplate("heading", headingData{heading, shortCommitSHA(headSHA)})
+	if err != nil {
+		return nil, err
+	}
+
 	first := planCommentMarker + "\n" + header
 	if len(coupledPairs) > 0 {
-		first += coupledDestroyWarning(coupledPairs)
+		warning, err := coupledDestroyWarning(coupledPairs)
+		if err != nil {
+			return nil, err
+		}
+
+		first += warning
 	}
 
 	if blocked {
-		first += planWarning(jobs)
+		warning, err := planWarning(jobs)
+		if err != nil {
+			return nil, err
+		}
+
+		first += warning
 	}
 
 	return renderComments(first, header, runKindPlan, cfg.dashboardURL, cfg.organization, jobs)
-}
-
-func commentHeading(heading, sha string) string {
-	return fmt.Sprintf("### %s (`%s`)\n\n", heading, shortCommitSHA(sha))
 }
 
 func renderJobComment(
@@ -516,28 +459,56 @@ func renderJobComment(
 	dashboardURL string,
 	orgID string,
 	jobs []trackedJob,
-) []string {
-	header := commentHeading(heading, sha)
+) ([]string, error) {
+	header, err := renderTemplate("heading", headingData{heading, shortCommitSHA(sha)})
+	if err != nil {
+		return nil, err
+	}
 
 	return renderComments(marker+"\n"+header, header, kind, dashboardURL, orgID, jobs)
 }
 
-func workspaceRow(job trackedJob, kind runKind, dashboardURL, orgID string) string {
-	link := "-"
-	if job.jobID != "" {
-		label := "#" + html.EscapeString(job.jobID)
-		link = "<code>" + label + "</code>"
-		if url := formatRunURL(dashboardURL, orgID, job.workspaceID, job.jobID); url != "" {
-			link = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(url), label)
-		}
+type workspaceRun struct {
+	Name, JobID, URL string
+}
+
+func (job trackedJob) run(dashboardURL, orgID string) workspaceRun {
+	return workspaceRun{
+		Name:  job.workspaceName,
+		JobID: job.jobID,
+		URL:   formatRunURL(dashboardURL, orgID, job.workspaceID, job.jobID),
+	}
+}
+
+type rowData struct {
+	workspaceRun
+
+	Status                         string
+	Imported, Add, Change, Destroy int
+}
+
+func workspaceRow(job trackedJob, kind runKind, dashboardURL, orgID string) (string, error) {
+	var row rowData
+	row.workspaceRun = job.run(dashboardURL, orgID)
+	switch {
+	case job.supersededBy != "":
+		row.Status = "⏭️ Skipped (superseded by " + shortCommitSHA(job.supersededBy) + ")"
+	case job.blockedReason != "":
+		row.Status = "⛔ Blocked: " + job.blockedReason
+	case job.skipped:
+		row.Status = "⏭️ Skipped"
+	case job.stateFailure != "":
+		row.Status = emojiFailed + " " + job.stateFailure
+	case job.status == reconcile.StatusCompleted && job.counts.hasChanges():
+		row.Imported = job.counts.imported
+		row.Add = job.counts.add
+		row.Change = job.counts.change
+		row.Destroy = job.counts.destroy
+	default:
+		row.Status = formatStatusCell(statusDisplay(job.status, kind, job.counts))
 	}
 
-	return fmt.Sprintf(
-		"<tr><td><code>%s</code></td><td valign=\"top\">%s</td><td valign=\"top\">%s</td></tr>\n",
-		html.EscapeString(job.workspaceName),
-		stageChanges(job, kind),
-		link,
-	)
+	return renderTemplate("row", row)
 }
 
 func workspaceOutput(job trackedJob, kind runKind) (string, string) {

@@ -2,13 +2,14 @@
 const { appendFileSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 
-const template = readFileSync(join(__dirname, 'comment.md'), 'utf8');
+const template = readFileSync(join(__dirname, 'comment.md.tmpl'), 'utf8');
+const markerTemplate = readFileSync(join(__dirname, '../../internal/terrakubequeue/marker.tmpl'), 'utf8').trimEnd();
 const status = {
   prepare: '⏳ GitHub Actions is preparing the plan.',
   failed: '❌ The plan workflow failed.',
   cancelled: '🚫 GitHub Actions canceled this run.',
 };
-const marker = '<!-- terrakube-plan -->';
+const marker = markerTemplate.replace('{{key}}', 'terrakube-plan');
 
 async function findComment(api, path) {
   for (let page = 1; ; page++) {
@@ -32,7 +33,7 @@ async function updateComment(mode, pull, env, api) {
   const runID = env.GITHUB_RUN_ID;
   const attempt = env.GITHUB_RUN_ATTEMPT;
   const run = `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${runID}/attempts/${attempt}`;
-  const owner = `<!-- terrakube-plan-run:${runID}:${attempt}:${sha} -->`;
+  const owner = markerTemplate.replace('{{key}}', `terrakube-plan-run:${runID}:${attempt}:${sha}`);
   const active = `${marker}\n${owner}`;
   const path = `issues/${pull.number}/comments`;
   const comment = await findComment(api, path);

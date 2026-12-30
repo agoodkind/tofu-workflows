@@ -1,23 +1,23 @@
 package terrakubequeue
 
 import (
-	"fmt"
-	"html"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 )
 
-const (
-	tableStart = "<table>\n<tr><th>Workspace</th><th>Changes</th><th>Run</th></tr>\n"
-	tableEnd   = "</table>\n"
-	// Only multipart comments need space for a marker and link.
-	continuationOverhead = 256
-)
+// Only multipart comments need space for a marker and link.
+const continuationOverhead = 256
 
 type workspaceSection struct {
 	start, content, end string
+}
+
+type detailsHeader struct {
+	workspaceRun
+
+	Fence, Language string
 }
 
 func renderComments(
@@ -27,13 +27,27 @@ func renderComments(
 	dashboardURL string,
 	orgID string,
 	jobs []trackedJob,
-) []string {
+) ([]string, error) {
+	tableStart, err := renderTemplate("tableStart", "")
+	if err != nil {
+		return nil, err
+	}
+
+	tableEnd, err := renderTemplate("tableEnd", "")
+	if err != nil {
+		return nil, err
+	}
+
 	rows := make([]string, 0, len(jobs))
 	sections := make([]workspaceSection, 0, len(jobs))
 	size := len(first) + len(tableStart) + len(tableEnd)
 
 	for _, job := range jobs {
-		row := workspaceRow(job, kind, dashboardURL, orgID)
+		row, err := workspaceRow(job, kind, dashboardURL, orgID)
+		if err != nil {
+			return nil, err
+		}
+
 		rows = append(rows, row)
 		size += len(row)
 	}
@@ -46,13 +60,18 @@ func renderComments(
 			continue
 		}
 
-		fence := safeCodeFence(content)
-		section := workspaceSection{
-			start: "\n<details><summary><code>" + html.EscapeString(job.workspaceName) +
-				"</code></summary>\n\n" + fence + language + "\n",
-			content: content,
-			end:     "\n" + fence + "\n\n</details>\n",
+		header := detailsHeader{job.run(dashboardURL, orgID), safeCodeFence(content), language}
+		start, err := renderTemplate("detailsStart", header)
+		if err != nil {
+			return nil, err
 		}
+
+		end, err := renderTemplate("detailsEnd", header.Fence)
+		if err != nil {
+			return nil, err
+		}
+
+		section := workspaceSection{start: start, content: content, end: end}
 
 		// Keep the final error when a job log exceeds a full comment.
 		if language == codeFenceLangText {
@@ -74,15 +93,17 @@ func renderComments(
 	}
 
 	writer.body.WriteString(first)
-	writer.table(rows)
+	if err := writer.table(rows, tableStart, tableEnd); err != nil {
+		return nil, err
+	}
 
 	for _, section := range sections {
-		if !writer.details(section) {
-			return nil
+		if err := writer.details(section); err != nil {
+			return nil, err
 		}
 	}
 
-	return append(writer.pages, writer.body.String())
+	return append(writer.pages, writer.body.String()), nil
 }
 
 type commentWriter struct {
@@ -92,24 +113,31 @@ type commentWriter struct {
 	body    strings.Builder
 }
 
-func (writer *commentWriter) nextPage() {
+func (writer *commentWriter) nextPartHeading() (string, error) {
+	currentPart := len(writer.pages) + 1
+
+	return renderTemplate("partHeading", currentPart+1)
+}
+
+func (writer *commentWriter) nextPage(partHeading string) {
 	writer.pages = append(writer.pages, writer.body.String())
 	writer.body.Reset()
 	writer.body.WriteString(writer.heading)
-	writer.body.WriteString(partHeading(len(writer.pages)))
+	writer.body.WriteString(partHeading)
 }
 
-func partHeading(previousPages int) string {
-	return fmt.Sprintf("**Part %d**\n", previousPages+1)
-}
-
-func (writer *commentWriter) table(rows []string) {
+func (writer *commentWriter) table(rows []string, tableStart, tableEnd string) error {
 	writer.body.WriteString(tableStart)
 
 	for _, row := range rows {
 		if writer.body.Len()+len(row)+len(tableEnd) > writer.limit {
+			heading, err := writer.nextPartHeading()
+			if err != nil {
+				return err
+			}
+
 			writer.body.WriteString(tableEnd)
-			writer.nextPage()
+			writer.nextPage(heading)
 			writer.body.WriteString(tableStart)
 		}
 
@@ -117,17 +145,24 @@ func (writer *commentWriter) table(rows []string) {
 	}
 
 	writer.body.WriteString(tableEnd)
+
+	return nil
 }
 
-func (writer *commentWriter) details(section workspaceSection) bool {
+func (writer *commentWriter) details(section workspaceSection) error {
 	capacity := writer.limit - len(section.start) - len(section.end)
 	remaining := section.content
 
 	for remaining != "" {
+		heading, err := writer.nextPartHeading()
+		if err != nil {
+			return err
+		}
+
 		available := capacity - writer.body.Len()
-		fresh := capacity - len(writer.heading) - len(partHeading(len(writer.pages)+1))
+		fresh := capacity - len(writer.heading) - len(heading)
 		if fresh < utf8.UTFMax {
-			return false
+			return errMissingComment
 		}
 
 		cut := sectionBoundary(remaining, available, fresh)
@@ -139,11 +174,11 @@ func (writer *commentWriter) details(section workspaceSection) bool {
 		}
 
 		if remaining != "" {
-			writer.nextPage()
+			writer.nextPage(heading)
 		}
 	}
 
-	return true
+	return nil
 }
 
 func resourceBoundary(content string, available int) int {

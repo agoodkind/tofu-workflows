@@ -271,7 +271,7 @@ func TestCoupledDestroyErrorBlocksDirectAndTransitiveTeardowns(t *testing.T) {
 				t.Fatalf("pairs = %+v, want gamma -> alpha", pairs)
 			}
 
-			pages := renderPlanResults(
+			pages, renderErr := renderPlanResults(
 				planCommentHeading,
 				"a1b2c3d4",
 				planConfig{},
@@ -279,6 +279,10 @@ func TestCoupledDestroyErrorBlocksDirectAndTransitiveTeardowns(t *testing.T) {
 				false,
 				pairs,
 			)
+			if renderErr != nil {
+				t.Fatal(renderErr)
+			}
+
 			if !strings.Contains(pages[0], "`gamma` depends on `alpha`") ||
 				!strings.Contains(pages[0], "Split teardown into separate pull requests") {
 				t.Fatalf("rendered plan missing coupled destroy warning:\n%s", pages[0])

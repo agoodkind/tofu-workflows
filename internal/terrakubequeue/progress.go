@@ -119,7 +119,7 @@ func (comment *planComment) progress(
 		marker += "\n" + comment.owner
 	}
 
-	pages := renderJobComment(
+	pages, err := renderJobComment(
 		marker,
 		planCommentHeading,
 		runKindPlan,
@@ -128,6 +128,9 @@ func (comment *planComment) progress(
 		cfg.organization,
 		jobs,
 	)
+	if err != nil {
+		return err
+	}
 
 	comment.series.deferCleanup = true
 	defer func() { comment.series.deferCleanup = false }()
