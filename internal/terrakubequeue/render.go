@@ -519,6 +519,16 @@ func workspaceOutput(job trackedJob, kind runKind) (string, string) {
 
 	if kind == runKindPlan && !isFailureStatus(job.status) {
 		changes := planChanges(job.output)
+		var notices strings.Builder
+
+		for line := range strings.SplitSeq(job.output, "\n") {
+			if strings.HasPrefix(line, "Maintenance required:") ||
+				strings.HasPrefix(line, "Run tofu-workflows maintenance begin") {
+				notices.WriteString("\n" + line)
+			}
+		}
+
+		changes += notices.String()
 		if changes != "" {
 			return changes, codeFenceLangDiff
 		}

@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/agoodkind/tofu-workflows/internal/cli"
+	"github.com/agoodkind/tofu-workflows/internal/cli/maintenance"
 	"github.com/agoodkind/tofu-workflows/internal/cli/queue"
 	"github.com/agoodkind/tofu-workflows/internal/cli/release"
 	"github.com/agoodkind/tofu-workflows/internal/cli/workspace"
@@ -71,7 +72,12 @@ func NewRoot(factory *cli.Factory) *cobra.Command {
 	root.SetOut(factory.IOStreams.Out)
 	root.SetErr(factory.IOStreams.Err)
 
-	root.AddCommand(queue.NewCmd(factory), release.NewCmd(factory), workspace.NewCmd(factory))
+	root.AddCommand(
+		maintenance.NewCmd(),
+		queue.NewCmd(factory),
+		release.NewCmd(factory),
+		workspace.NewCmd(factory),
+	)
 
 	return root
 }

@@ -23,6 +23,9 @@ const (
 )
 
 var (
+	errManualMaintenance = errors.New(
+		"complete operator maintenance and remove the maintenance label before merging",
+	)
 	errMissingBranch          = errors.New("pull request head branch is required")
 	errInvalidPRNumber        = errors.New("pull request number must be a positive integer")
 	errMissingWait            = errors.New("polling wait function is required")
@@ -608,6 +611,18 @@ func (service Service) publishAndFinishPRPlans(
 		}
 
 		heading += failure
+	}
+
+	if label := service.deps.Environment("TERRAKUBE_MAINTENANCE_LABEL"); label != "" {
+		manual, labelErr := comment.github.hasLabel(ctx, comment.prNumber, label)
+		if labelErr != nil {
+			return labelErr
+		}
+
+		if manual {
+			heading += " (operator maintenance required)"
+			result = errors.Join(result, errManualMaintenance)
+		}
 	}
 
 	pages, err := renderPlanResults(heading, headSHA, cfg, jobs, destroyBlocked, coupledPairs)
