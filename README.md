@@ -64,15 +64,20 @@ jobs:
           path: '.'
 ```
 
-The queue action accepts three optional inputs.
-
-Queue action inputs:
+Use these inputs to configure the queue.
 
 | Input | Default | Description |
 | --- | --- | --- |
 | `path` | `.` | Checkout path relative to `GITHUB_WORKSPACE` or an absolute path |
 | `comment-pr` | `'false'` | Wait for submitted apply jobs and post results on merged pull requests |
 | `github-token` | `${{ github.token }}` | GitHub token used to look up merged pull requests and update comments |
+| `release-reporting` | `'false'` | Report each changed release manifest on the application commit. |
+| `reporting-app-id` | Unset | Supply the reporting App ID when enabling release reporting. |
+| `reporting-private-key` | Unset | Supply the reporting App key from an environment secret. |
+
+Install a GitHub App with write access to Checks and Deployments on the enrolled application repositories. Restrict the reporting credentials to the configuration repository's main branch. The CLI mints a repository-scoped installation token on demand when a release manifest changes.
+
+When a release manifest changes, the queue reads its `commit` and reports the workspace result in the enrolled application repository. Set `environment` to the GitHub environment name or omit it to use the workspace name. Reporting errors fail the queue command after it processes the applies. They do not retry a deployment.
 
 ## Plan pull requests with the composite action
 

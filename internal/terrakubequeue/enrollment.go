@@ -266,7 +266,7 @@ func (catalog registry) parseTargets(requireDependsOn bool) ([]Target, error) {
 		used[repositoryIndexPrefix+repo] = true
 
 		for _, entry := range app.Deployments {
-			if !entry.valid(requireDependsOn) || targetConflicts(used, entry) {
+			if !entry.valid(requireDependsOn) || targetConflicts(used, entry, repo) {
 				return nil, errRegistry
 			}
 
@@ -276,7 +276,7 @@ func (catalog registry) parseTargets(requireDependsOn bool) ([]Target, error) {
 				}
 			}
 
-			recordTargetKeys(used, entry)
+			recordTargetKeys(used, entry, repo)
 			result = append(result, entry)
 		}
 	}
@@ -303,7 +303,23 @@ func (release releaseAdapter) valid() bool {
 		slices.Contains([]string{ymlExtension, yamlExtension}, path.Ext(release.Workflow))
 }
 
-func targetConflicts(used map[string]bool, entry Target) bool {
+func (entry Target) environmentKey(repo string) string {
+	if entry.ReleaseManifest != "" && entry.Branch == "" {
+		return environmentIndexPrefix + repo + "/" + entry.releaseEnvironment()
+	}
+
+	return environmentIndexPrefix + entry.Environment
+}
+
+func (entry Target) releaseEnvironment() string {
+	if entry.Environment != "" {
+		return entry.Environment
+	}
+
+	return entry.Name
+}
+
+func targetConflicts(used map[string]bool, entry Target, repo string) bool {
 	if used[targetNameIndexPrefix+entry.Name] {
 		return true
 	}
@@ -316,10 +332,10 @@ func targetConflicts(used map[string]bool, entry Target) bool {
 		return true
 	}
 
-	return entry.Environment != "" && used[environmentIndexPrefix+entry.Environment]
+	return used[entry.environmentKey(repo)]
 }
 
-func recordTargetKeys(used map[string]bool, entry Target) {
+func recordTargetKeys(used map[string]bool, entry Target, repo string) {
 	used[targetNameIndexPrefix+entry.Name] = true
 	if entry.WorkspaceID != "" {
 		used[workspaceIDIndexPrefix+entry.WorkspaceID] = true
@@ -329,8 +345,8 @@ func recordTargetKeys(used map[string]bool, entry Target) {
 		used[branchIndexPrefix+entry.Branch] = true
 	}
 
-	if entry.Environment != "" {
-		used[environmentIndexPrefix+entry.Environment] = true
+	if entry.Environment != "" || entry.ReleaseManifest != "" {
+		used[entry.environmentKey(repo)] = true
 	}
 }
 

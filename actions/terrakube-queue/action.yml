@@ -14,6 +14,16 @@ inputs:
     description: Publish GitHub Commit Status updates on each processed commit.
     required: false
     default: 'false'
+  release-reporting:
+    description: Report each changed application release on its source commit.
+    required: false
+    default: 'false'
+  reporting-app-id:
+    description: GitHub App ID or client ID for application checks and deployments.
+    required: false
+  reporting-private-key:
+    description: Private key for the reporting GitHub App.
+    required: false
   apply-workflow:
     description: Apply workflow filename used to detect active sibling commit runs.
     required: false
@@ -34,6 +44,9 @@ runs:
         TERRAKUBE_CHECKOUT_PATH: ${{ inputs.path }}
         TERRAKUBE_COMMENT_PR: ${{ inputs.comment-pr }}
         TERRAKUBE_COMMIT_STATUS: ${{ inputs.commit-status }}
+        TERRAKUBE_RELEASE_REPORTING: ${{ inputs.release-reporting }}
+        TERRAKUBE_REPORTING_APP_ID: ${{ inputs.reporting-app-id }}
+        TERRAKUBE_REPORTING_PRIVATE_KEY: ${{ inputs.reporting-private-key }}
         TERRAKUBE_APPLY_WORKFLOW: ${{ inputs.apply-workflow }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: '"$TOFU_WORKFLOWS" queue submit'
