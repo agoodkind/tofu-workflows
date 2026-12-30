@@ -52,6 +52,7 @@ type planConfig struct {
 	defaultTemplate string
 	dashboardURL    string
 	expectedOrigin  string
+	baseBranch      string
 }
 
 // Plan runs Terrakube plan-only jobs for enrolled workspaces changed on a pull
@@ -224,6 +225,7 @@ func (service Service) readPlanConfig(
 	}
 
 	cfg := planConfig{
+		baseBranch:      strings.TrimSpace(env("GITHUB_BASE_REF")),
 		baseURL:         resolveSetting(env(apiURLEnv), fallbackAPIURL),
 		organization:    resolveSetting(env(organizationIDEnv), fallbackOrgID),
 		planTemplate:    resolveSetting(env(planTemplateIDEnv), fallbackPlanTemplate),
@@ -669,6 +671,11 @@ func (service Service) pollTrackedJobs(
 ) error {
 	streamer := newJobStreamer(service.deps.Output)
 	started := time.Now()
+
+	for i := range jobs {
+		jobs[i].diagnostics.observe(jobs[i].status, started)
+	}
+
 	streamer.announceJobs(baseClient.Organization, dashboardURL, jobs)
 	streamer.flushInitialJobs(ctx, baseClient, jobs)
 
@@ -747,6 +754,7 @@ func (service Service) pollActiveJobsOnce(
 
 		prevStatus := jobs[index].status
 		jobs[index].status = updated.Status
+		jobs[index].diagnostics.record(updated, time.Now())
 		streamer.onJobPolled(ctx, client, jobs[index], prevStatus)
 	}
 

@@ -29,8 +29,8 @@ func TestStreamQueueWait(t *testing.T) {
 	jobs[1].status = reconcile.StatusRunning
 	stream.reportWaiting(jobs, 3*time.Minute)
 
-	const want = "Waiting 1m for Terrakube to start 2 workspaces.\n" +
-		"Waiting 2m for Terrakube to start 1 workspace.\n"
+	const want = "After 1m, Terrakube has 2 waiting to start (1 pending dispatch, 1 queued for startup) and 1 running.\n" +
+		"After 2m, Terrakube has 1 waiting to start (0 pending dispatch, 1 queued for startup) and 2 running.\n"
 	if out.String() != want {
 		t.Fatalf("queue updates: got %q, want %q", out.String(), want)
 	}

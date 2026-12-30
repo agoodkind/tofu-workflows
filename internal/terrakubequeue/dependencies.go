@@ -251,7 +251,7 @@ func (service Service) pollUpstreamOnce(
 	newerSHA string,
 	grace *int,
 ) (bool, error) {
-	outcome, _, err := service.evaluateWorkspaceAtOrAfter(ctx, gate, upstream, requiredSHA)
+	outcome, failed, err := service.evaluateWorkspaceAtOrAfter(ctx, gate, upstream, requiredSHA)
 	if err != nil {
 		return false, err
 	}
@@ -293,43 +293,27 @@ func (service Service) pollUpstreamOnce(
 		}
 	}
 
-	blockingSHA := requiredSHA
-	if newerSHA != "" {
-		blockingSHA = newerSHA
-	}
+	reason := service.blockingReason(
+		ctx,
+		gate,
+		upstream,
+		requiredSHA,
+		failed,
+		make(map[string]bool),
+	)
 
 	slog.ErrorContext(
 		ctx,
-		"blocked downstream workspace due to upstream failure",
+		"Terrakube apply blocked",
 		"workspace",
 		downstream.Name,
-		"upstream",
-		upstream.Name,
-		"blocking_commit",
-		blockingSHA,
+		"reason",
+		reason,
 		"err",
 		errUpstreamBlocked,
 	)
 
-	wsURL := formatWorkspaceURL(gate.cfg.dashboardURL, gate.cfg.organization, upstream.WorkspaceID)
-	if wsURL != "" {
-		return false, fmt.Errorf(
-			"%w: %s waits for %s at %s (%s)",
-			errUpstreamBlocked,
-			downstream.Name,
-			upstream.Name,
-			shortSHA(blockingSHA),
-			wsURL,
-		)
-	}
-
-	return false, fmt.Errorf(
-		"%w: %s waits for %s at %s",
-		errUpstreamBlocked,
-		downstream.Name,
-		upstream.Name,
-		shortSHA(blockingSHA),
-	)
+	return false, fmt.Errorf("%s waits for %s. %w", downstream.Name, reason, errUpstreamBlocked)
 }
 
 func (service Service) sleepForGate(

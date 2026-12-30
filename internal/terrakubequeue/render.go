@@ -30,30 +30,29 @@ const (
 	resourceCountChangeIdx  = 3
 	resourceCountDestroyIdx = 4
 	truncationNotice        = "\n... (output truncated; see full log in Terrakube)"
-	middleTruncationNotice  = "\n... (middle output truncated; see full log in Terrakube) ...\n"
-	failedOutputHeadDivisor = 4
-	newlineBoundaryDivisor  = 2
-	emptyOutputMessage      = "Terrakube did not return step output."
-	summaryNoChanges        = "No changes"
-	summaryChanges          = "Changes"
-	summaryApplied          = "Applied"
-	summaryFailed           = "Failed"
-	summaryCancelled        = "Cancelled"
-	summaryRejected         = "Rejected"
-	summaryCompleted        = "Completed"
-	summaryPending          = "Pending"
-	summaryQueued           = "Queued"
-	summaryRunning          = "Running"
-	summaryWaitingApproval  = "Waiting for approval"
-	summaryApproved         = "Approved"
-	emojiPending            = "⏳"
-	emojiRunning            = "🔄"
-	emojiWaitingApproval    = "⏸️"
-	emojiApproved           = "👍"
-	emojiSuccess            = "✅"
-	emojiPlanChanges        = "📝"
-	emojiFailed             = "❌"
-	emojiCancelled          = "🚫"
+
+	newlineBoundaryDivisor = 2
+	emptyOutputMessage     = "Terrakube did not return step output."
+	summaryNoChanges       = "No changes"
+	summaryChanges         = "Changes"
+	summaryApplied         = "Applied"
+	summaryFailed          = "Failed"
+	summaryCancelled       = "Cancelled"
+	summaryRejected        = "Rejected"
+	summaryCompleted       = "Completed"
+	summaryPending         = "Pending"
+	summaryQueued          = "Queued"
+	summaryRunning         = "Running"
+	summaryWaitingApproval = "Waiting for approval"
+	summaryApproved        = "Approved"
+	emojiPending           = "⏳"
+	emojiRunning           = "🔄"
+	emojiWaitingApproval   = "⏸️"
+	emojiApproved          = "👍"
+	emojiSuccess           = "✅"
+	emojiPlanChanges       = "📝"
+	emojiFailed            = "❌"
+	emojiCancelled         = "🚫"
 )
 
 type runKind string
@@ -89,6 +88,7 @@ func (counts resourceCounts) hasChanges() bool {
 }
 
 type trackedJob struct {
+	diagnostics   runDiagnostics
 	workspaceName string
 	workspaceID   string
 	jobID         string
@@ -429,7 +429,7 @@ func renderPlanResults(
 		return nil, err
 	}
 
-	first := planCommentMarker + "\n" + header
+	first := planCommentMarker + "\n" + header + stackNotice(cfg.baseBranch)
 	if len(coupledPairs) > 0 {
 		warning, err := coupledDestroyWarning(coupledPairs)
 		if err != nil {
@@ -531,6 +531,10 @@ func workspaceOutput(job trackedJob, kind runKind) (string, string) {
 	}
 
 	output := strings.TrimSpace(job.output)
+	if job.status == reconcile.StatusFailed && validJobID(job.jobID) {
+		return job.failureReport(output), codeFenceLangText
+	}
+
 	if output == "" {
 		output = emptyOutputMessage
 	}
@@ -580,57 +584,4 @@ func truncateOutput(content string, maxBytes int) string {
 	}
 
 	return strings.TrimRight(prefix, "\n") + truncationNotice
-}
-
-func truncateFailedOutput(content string, maxBytes int) string {
-	if maxBytes < minOutputBudgetBytes {
-		maxBytes = minOutputBudgetBytes
-	}
-
-	if len(content) <= maxBytes {
-		return content
-	}
-
-	limit := maxBytes - len(middleTruncationNotice)
-	if limit <= 0 {
-		return strings.TrimSpace(middleTruncationNotice)
-	}
-
-	headLimit := limit / failedOutputHeadDivisor
-	tailLimit := limit - headLimit
-
-	headCut := headLimit
-	for headCut > 0 && !utf8.RuneStart(content[headCut]) {
-		headCut--
-	}
-
-	head := content[:headCut]
-	if newline := strings.LastIndex(head, "\n"); newline > headCut/newlineBoundaryDivisor {
-		head = head[:newline]
-	}
-
-	head = strings.TrimRight(head, "\n")
-
-	tailStart := len(content) - tailLimit
-	for tailStart < len(content) && !utf8.RuneStart(content[tailStart]) {
-		tailStart++
-	}
-
-	tail := content[tailStart:]
-	if newline := strings.Index(tail, "\n"); newline >= 0 &&
-		newline < len(tail)/newlineBoundaryDivisor {
-		tail = tail[newline+1:]
-	}
-
-	tail = strings.TrimLeft(tail, "\n")
-
-	if head == "" {
-		return strings.TrimLeft(middleTruncationNotice, "\n") + tail
-	}
-
-	if tail == "" {
-		return head + strings.TrimRight(middleTruncationNotice, "\n")
-	}
-
-	return head + middleTruncationNotice + tail
 }

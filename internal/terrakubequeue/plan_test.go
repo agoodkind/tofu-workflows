@@ -1188,7 +1188,7 @@ func TestPlanDoesNotReuseFailedJobForHeadCommit(t *testing.T) {
 	}
 }
 
-func TestPlanReturnsErrorAfterUpdatingCommentOnFailureAndTruncatesHugeOutput(t *testing.T) {
+func TestPlanPublishesEveryFailureLineBeforeReturningError(t *testing.T) {
 	fixture := createSubmitFixture(t)
 	prHead := commitOnBranch(
 		t,
@@ -1247,21 +1247,22 @@ func TestPlanReturnsErrorAfterUpdatingCommentOnFailureAndTruncatesHugeOutput(t *
 		t.Fatalf("failed plan returned %v, want %v", err, errTerrakubeRunFailed)
 	}
 
-	if len(ghMock.comments) != 1 {
-		t.Fatalf("expected sticky comment to be created and updated before error")
+	var report strings.Builder
+
+	for _, comment := range ghMock.comments {
+		if len(comment.Body) >= testMaxCommentCeiling {
+			t.Fatalf("comment size %d exceeds cap %d", len(comment.Body), testMaxCommentCeiling)
+		}
+
+		report.WriteString(comment.Body)
 	}
 
-	body := ghMock.comments[0].Body
-	if len(body) >= testMaxCommentCeiling {
-		t.Fatalf("comment size %d exceeds cap %d", len(body), testMaxCommentCeiling)
-	}
-
+	body := report.String()
 	if !strings.Contains(body, "[❌ Plan failed](https://example.org/runs/42)") ||
 		!strings.Contains(body, `</td><td valign="top">❌ Failed</td>`) ||
-		!strings.HasSuffix(body, "</details>\n") ||
 		!strings.Contains(body, "Error: invalid attribute") ||
-		!strings.Contains(body, "output truncated") {
-		t.Fatalf("unexpected failed/truncated comment:\n%s", body[:min(len(body), 1000)])
+		strings.Count(body, "very verbose diagnostic line") != 4000 {
+		t.Fatalf("incomplete failed plan comment:\n%s", body[:min(len(body), 1000)])
 	}
 }
 
@@ -2306,20 +2307,21 @@ func TestRenderJobCommentTruncation(t *testing.T) {
 				t.Fatal(renderErr)
 			}
 
-			rendered := pages[0]
-
-			if len(rendered) > maxCommentBytes {
-				t.Fatalf("rendered length = %d, want <= %d", len(rendered), maxCommentBytes)
+			for _, page := range pages {
+				if len(page) > maxCommentBytes || !utf8.ValidString(page) {
+					t.Fatalf("invalid failed apply comment of %d bytes", len(page))
+				}
 			}
 
-			if !utf8.ValidString(rendered) {
-				t.Fatalf("rendered failed apply comment contains invalid UTF-8")
+			rendered := strings.Join(pages, "")
+			if strings.Count(rendered, "Still modifying...") != 1200 {
+				t.Fatal("failed apply lost log lines across pages")
 			}
 
 			for _, want := range []string{
 				`/runs/91">View Terrakube run #91</a>` + "\n\n```text\n",
 				"first-resource-line",
-				strings.TrimSpace(middleTruncationNotice),
+				"Still modifying...",
 				"Error: failed to update virtual machine",
 				"with proxmox_virtual_environment_vm.app",
 			} {
@@ -2372,10 +2374,6 @@ func TestRenderJobCommentTruncation(t *testing.T) {
 
 			if !strings.Contains(rendered, strings.TrimSpace(truncationNotice)) {
 				t.Fatalf("rendered completed apply comment missing prefix truncation notice")
-			}
-
-			if strings.Contains(rendered, strings.TrimSpace(middleTruncationNotice)) {
-				t.Fatalf("rendered completed apply comment unexpectedly used middle truncation")
 			}
 		},
 	)

@@ -594,6 +594,61 @@ func TestSubmitWaitsForActiveUpstreamAndThenSubmits(t *testing.T) {
 	}
 }
 
+func TestMissingApplyIdentifiesFailedAncestor(t *testing.T) {
+	dir, _, _ := createDependencyRepo(t, []string{"alpha"})
+	catalog, err := os.ReadFile(filepath.Join(dir, registryPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var enrollment registry
+	if err := json.Unmarshal(catalog, &enrollment); err != nil {
+		t.Fatal(err)
+	}
+
+	enrollment.Apps[0].Deployments[2].DependsOn = []string{"beta"}
+	raw, err := json.Marshal(enrollment)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	parent := addRepoCommit(
+		t,
+		dir,
+		map[string]string{
+			registryPath:           string(raw),
+			submitTestAlphaRootHCL: "locals { version = 2 }",
+			submitTestBetaRootHCL:  "locals { version = 2 }",
+		},
+		"update host and cluster",
+	)
+	head := addRepoCommit(
+		t,
+		dir,
+		map[string]string{depTestGammaHCL: "locals { version = 2 }"},
+		"update service",
+	)
+	fake := newDepFakeServer()
+	id := fake.addJob(submitTestAlphaWSID, parent, reconcile.StatusFailed, "provider stopped")
+	server := httptest.NewServer(fake.handler())
+	defer server.Close()
+
+	service := newDepTestService(
+		server.URL,
+		server.Client(),
+		func(context.Context) error { return nil },
+	)
+	err = service.Submit(t.Context(), dir, parent, head)
+	if !errors.Is(err, errUpstreamBlocked) ||
+		!strings.Contains(err.Error(), "gamma waits for beta, which waits for alpha. Run #"+id) {
+		t.Fatalf("missing cause of blocked service: %v", err)
+	}
+
+	if len(fake.submitOrder) != 0 {
+		t.Fatalf("unexpected submissions: %v", fake.submitOrder)
+	}
+}
+
 func TestSubmitBlocksAfterUpstreamFailureAndUnblocksAfterFixForward(t *testing.T) {
 	dir, _, _ := createDependencyRepo(t, []string{"alpha"})
 	commitA := addRepoCommit(
@@ -614,7 +669,7 @@ func TestSubmitBlocksAfterUpstreamFailureAndUnblocksAfterFixForward(t *testing.T
 	)
 
 	fake := newDepFakeServer()
-	fake.addJob(submitTestAlphaWSID, commitA, reconcile.StatusFailed, "plan error")
+	failedID := fake.addJob(submitTestAlphaWSID, commitA, reconcile.StatusFailed, "plan error")
 	srv := httptest.NewServer(fake.handler())
 	defer srv.Close()
 
@@ -626,6 +681,12 @@ func TestSubmitBlocksAfterUpstreamFailureAndUnblocksAfterFixForward(t *testing.T
 	err := service.Submit(t.Context(), dir, commitA, commitB)
 	if !errors.Is(err, errUpstreamBlocked) {
 		t.Fatalf("expected errUpstreamBlocked, got %v", err)
+	}
+
+	for _, want := range []string{"beta waits for alpha", "Run #" + failedID, "latest main commit"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("missing %q in %v", want, err)
+		}
 	}
 
 	if len(fake.submitOrder) != 0 {
