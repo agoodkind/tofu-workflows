@@ -120,3 +120,66 @@ func TestStreamSkipsPendingStepUntilRunning(t *testing.T) {
 		)
 	}
 }
+
+func TestStreamRetriesTerminalFailedStepOutput(t *testing.T) {
+	tkMock := newMockTerrakubeHTTP(testDeployOIDCToken)
+	mockJob := &mockTerrakubeJob{
+		id:          "302",
+		workspaceID: submitTestAlphaWSID,
+		statuses:    []reconcile.Status{reconcile.StatusRunning},
+		steps: []jobStep{
+			{ID: testPlanStepUUID, Name: "Plan", Status: "running"},
+		},
+		stepOutputs: map[string]string{
+			testPlanStepUUID: "Refreshing state...\n",
+		},
+	}
+	tkMock.addJob(mockJob)
+
+	tkServer := httptest.NewTLSServer(tkMock)
+	defer tkServer.Close()
+
+	client := apiClient{
+		BaseURL:      tkServer.URL + "/api/v1",
+		Organization: submitTestOrgID,
+		Workspace:    submitTestAlphaWSID,
+		Audience:     deploymentAudience,
+		Token:        func(context.Context, string) (string, error) { return testDeployOIDCToken, nil },
+		Client:       tkServer.Client(),
+	}
+
+	var out bytes.Buffer
+	streamer := newJobStreamer(&out)
+	sleepCalls := 0
+	streamer.sleep = func(_ context.Context, _ time.Duration) bool {
+		sleepCalls++
+		tkMock.mu.Lock()
+		mockJob.stepOutputs[testPlanStepUUID] = "Refreshing state...\nError: executor failed\n"
+		tkMock.mu.Unlock()
+
+		return true
+	}
+
+	job := trackedJob{
+		workspaceName: "alpha",
+		workspaceID:   submitTestAlphaWSID,
+		jobID:         "302",
+		status:        reconcile.StatusRunning,
+	}
+	streamer.flushJobSteps(t.Context(), client, job, false)
+
+	tkMock.mu.Lock()
+	mockJob.steps = []jobStep{{ID: testPlanStepUUID, Name: "Plan", Status: stepStatusFailed}}
+	tkMock.mu.Unlock()
+	job.status = reconcile.StatusFailed
+
+	streamer.flushJobSteps(t.Context(), client, job, true)
+
+	if sleepCalls != 1 {
+		t.Fatalf("terminal retry sleep calls = %d, want 1", sleepCalls)
+	}
+
+	if !strings.Contains(out.String(), "Error: executor failed\n") {
+		t.Fatalf("expected retried failure output in stream, got:\n%s", out.String())
+	}
+}

@@ -24,6 +24,8 @@ const (
 	streamStepHeaderFmt  = "==> [%s] Run #%s - %s\n"
 	retryApplyGuidance   = "Start a new apply directly in Terrakube on the latest main commit " +
 		"(do not re-run this GitHub Actions workflow):"
+	terminalLogMaxAttempts = 3
+	terminalLogRetryDelay  = 2 * time.Second
 )
 
 type retryWorkspace struct {
@@ -57,20 +59,42 @@ func formatRetryGuidance(
 }
 
 type jobStreamer struct {
-	writer     io.Writer
-	offsets    map[string]int
-	lastHeader string
-	lastMinute int
-	steps      map[string][]jobStep
-	finished   map[string]string
+	writer      io.Writer
+	offsets     map[string]int
+	lastHeader  string
+	lastMinute  int
+	steps       map[string][]jobStep
+	finished    map[string]string
+	sleep       func(context.Context, time.Duration) bool
+	maxAttempts int
+	retryDelay  time.Duration
 }
 
 func newJobStreamer(writer io.Writer) *jobStreamer {
 	return &jobStreamer{
-		writer:   writer,
-		steps:    make(map[string][]jobStep),
-		finished: make(map[string]string),
-		offsets:  map[string]int{},
+		writer:      writer,
+		steps:       make(map[string][]jobStep),
+		finished:    make(map[string]string),
+		offsets:     map[string]int{},
+		sleep:       sleepContext,
+		maxAttempts: terminalLogMaxAttempts,
+		retryDelay:  terminalLogRetryDelay,
+	}
+}
+
+func sleepContext(ctx context.Context, delay time.Duration) bool {
+	if delay <= 0 {
+		return true
+	}
+
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
@@ -188,7 +212,7 @@ func (streamer *jobStreamer) flushJobSteps(
 	delete(streamer.steps, job.jobID)
 	steps, err := client.listJobSteps(ctx, job.jobID)
 	if err != nil {
-		slog.DebugContext(
+		slog.WarnContext(
 			ctx,
 			"stream list Terrakube job steps failed",
 			"workspace",
@@ -229,9 +253,38 @@ func (streamer *jobStreamer) flushStepOutput(
 		return
 	}
 
-	raw, err := client.readStepOutput(ctx, job.jobID, step.ID)
-	if err != nil {
-		slog.DebugContext(
+	stepDone := isStepDone(step, jobTerminal)
+	attempts := 1
+	if stepDone &&
+		(job.status == reconcile.StatusFailed || strings.EqualFold(step.Status, stepStatusFailed)) {
+		attempts = max(1, streamer.maxAttempts)
+	}
+
+	var (
+		raw     string
+		readErr error
+	)
+	offset := streamer.offsets[key]
+
+	for attempt := 1; attempt <= attempts; attempt++ {
+		raw, readErr = client.readStepOutput(ctx, job.jobID, step.ID)
+		if readErr == nil && stepFlushEnd(raw, stepDone) > offset {
+			break
+		}
+
+		if attempt == attempts {
+			break
+		}
+
+		if streamer.sleep != nil {
+			if !streamer.sleep(ctx, streamer.retryDelay) {
+				break
+			}
+		}
+	}
+
+	if readErr != nil {
+		slog.WarnContext(
 			ctx,
 			"stream read Terrakube step output failed",
 			"workspace",
@@ -241,18 +294,17 @@ func (streamer *jobStreamer) flushStepOutput(
 			"step",
 			step.ID,
 			"err",
-			err,
+			readErr,
 		)
 
 		return
 	}
 
-	if isStepDone(step, jobTerminal) && raw != "" {
+	if stepDone && raw != "" {
 		streamer.finished[key] = stripANSI(raw)
 	}
 
-	offset := streamer.offsets[key]
-	end := stepFlushEnd(raw, isStepDone(step, jobTerminal))
+	end := stepFlushEnd(raw, stepDone)
 	if end <= offset {
 		return
 	}
