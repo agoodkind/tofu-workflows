@@ -2612,12 +2612,17 @@ func TestPlanDestructiveGateRequiresAllowDestroyLabel(t *testing.T) {
 			"PR triggers destroy",
 		)
 
+		template := testPlanTemplateID
+		if slices.Contains(labels, reviewedLabel) {
+			template = submitTestDisabledWSID
+		}
+
 		tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
 		tkMock.addJob(&mockTerrakubeJob{
 			id:          "406",
 			workspaceID: submitTestAlphaWSID,
 			comments:    "pr-42",
-			templateID:  testPlanTemplateID,
+			templateID:  template,
 			commitID:    prHead,
 			statuses:    []reconcile.Status{reconcile.StatusCompleted},
 			steps:       []jobStep{{ID: testPlanStepUUID, Name: "Plan", Status: "completed"}},
@@ -2635,7 +2640,9 @@ func TestPlanDestructiveGateRequiresAllowDestroyLabel(t *testing.T) {
 		defer ghServer.Close()
 
 		env := map[string]string{
+			reviewedPlanEnv:     submitTestDisabledWSID,
 			githubRepositoryEnv: submitTestRepoName,
+			githubActorEnv:      "example",
 			githubAuthEnv:       testGitHubToken,
 			githubAPIURLEnv:     ghServer.URL,
 			apiURLEnv:           tkServer.URL + "/api/v1",
@@ -2661,11 +2668,28 @@ func TestPlanDestructiveGateRequiresAllowDestroyLabel(t *testing.T) {
 				Head:     prHead,
 				Branch:   testPRFeatureBranch,
 				PRNumber: testPRNumber,
+				Action:   labeledEventAction,
+				Label:    reviewedLabel,
 			},
 		)
 
 		return err, ghMock.commentBodies
 	}
+
+	t.Run(
+		"maintenance approval preserves the destroy gate",
+		func(t *testing.T) {
+			err, comments := runCase(t, []string{reviewedLabel})
+			if !errors.Is(err, errDestructivePlanBlocked) || len(comments) != 1 ||
+				!strings.Contains(comments[0], "maintenance false positive") {
+				t.Fatalf(
+					"expected maintenance notice and blocked destroy, got %v %v",
+					err,
+					comments,
+				)
+			}
+		},
+	)
 
 	t.Run(
 		"blocks when label is absent",

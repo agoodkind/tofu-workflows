@@ -50,14 +50,15 @@ const (
 )
 
 type apiClient struct {
-	BaseURL      string
-	Organization string
-	Workspace    string
-	Template     string
-	Audience     string
-	Token        func(context.Context, string) (string, error)
-	Client       *http.Client
-	RetryDelay   func(int) time.Duration
+	ReviewedTemplate string
+	BaseURL          string
+	Organization     string
+	Workspace        string
+	Template         string
+	Audience         string
+	Token            func(context.Context, string) (string, error)
+	Client           *http.Client
+	RetryDelay       func(int) time.Duration
 }
 
 type jobStep struct {
@@ -237,6 +238,21 @@ func (client apiClient) Lookup(ctx context.Context, sha string) ([]reconcile.Job
 }
 
 func (client apiClient) listApplyJobs(ctx context.Context) ([]reconcile.Job, error) {
+	jobs, err := client.templateJobs(ctx)
+	if err != nil || client.ReviewedTemplate == "" {
+		return jobs, err
+	}
+
+	client.Template = client.ReviewedTemplate
+	reviewed, err := client.templateJobs(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return append(jobs, reviewed...), nil
+}
+
+func (client apiClient) templateJobs(ctx context.Context) ([]reconcile.Job, error) {
 	query := url.Values{}
 	query.Set(
 		jobFilterParameter,
