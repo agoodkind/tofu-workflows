@@ -49,6 +49,7 @@ type PlanRequest struct {
 }
 
 type planConfig struct {
+	reviewed               bool
 	baseURL                string
 	organization           string
 	planTemplate           string
@@ -125,6 +126,18 @@ func (service Service) Plan(ctx context.Context, request PlanRequest) error {
 	cfg, err := service.readPlanConfig(loaded.terrakube, repository)
 	if err != nil {
 		return err
+	}
+
+	if template := service.deps.Environment(reviewedPlanEnv); template != "" {
+		approved, labelErr := github.hasLabel(ctx, request.PRNumber, reviewedLabel)
+		if labelErr != nil {
+			return labelErr
+		}
+
+		if approved {
+			cfg.planTemplate = template
+			cfg.reviewed = true
+		}
 	}
 
 	if err := service.verifyPlanTargets(ctx, cfg, affected); err != nil {

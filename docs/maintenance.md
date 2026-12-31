@@ -71,3 +71,11 @@ Mode behavior when the inspector flags a resource:
 ## Manual GitHub label check
 
 An operator can also add the `requires-maintenance` label to any pull request. During the GitHub plan job, `tofu-workflows` checks for that label, places a maintenance banner above the workspace table, marks the PR comment heading, and fails the `Plan` status check until an operator removes the label. Removing that label does not disable the automatic check when the organization runs in `enforce` mode.
+
+## Review a false positive
+
+After reviewing every affected workspace, the repository owner can add `false-positive-enforce` to request a new plan. Terrakube prints maintenance warnings and continues. Destruction checks and `requires-maintenance` still block the pull request.
+
+Remove the label to restore enforcement. After a push, remove and reapply the label only after reviewing the new plan. Apply checks the exact merge, the owner's label event before merge, and a successful report plan for each workspace at the final pull request commit. The exception covers all changes in each qualifying workspace, including drift that Terrakube detects during apply.
+
+To enable this option, configure separate report templates for preview and apply. Set `TERRAKUBE_REVIEWED_PLAN_TEMPLATE_ID` only on the owner's label event during preview. Supply both that ID and `TERRAKUBE_REVIEWED_APPLY_TEMPLATE_ID` to the apply queue. Keep the workspace default template in enforce mode.

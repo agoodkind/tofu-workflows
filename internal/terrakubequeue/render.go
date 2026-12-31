@@ -470,6 +470,11 @@ func renderPlanResults(
 		return nil, err
 	}
 
+	if cfg.reviewed && cfg.manualMaintenanceLabel == "" {
+		maintenanceNotice = "> ⚠️ The repository owner marked this revision as a maintenance false positive. " +
+			"Terrakube still reports warnings. A new commit requires fresh approval.\n\n"
+	}
+
 	first += maintenanceNotice
 
 	if len(coupledPairs) > 0 {
