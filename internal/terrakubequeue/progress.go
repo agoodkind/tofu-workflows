@@ -12,7 +12,6 @@ import (
 
 const (
 	planCommentIDEnv  = "TERRAKUBE_PLAN_COMMENT_ID"
-	planCommentNewEnv = "TERRAKUBE_PLAN_COMMENT_NEW"
 	planOwnerEnv      = "TERRAKUBE_PLAN_OWNER"
 	planRunURLEnv     = "TERRAKUBE_PLAN_RUN_URL"
 	planOIDCTokenEnv  = "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
@@ -34,7 +33,6 @@ type planComment struct {
 	id       int64
 	owner    string
 	body     string
-	previous bool
 	series   commentSeries
 }
 
@@ -47,7 +45,7 @@ func (service Service) findPlanComment(
 	comment := &planComment{github: github, prNumber: prNumber, owner: env(planOwnerEnv)}
 	rawID := env(planCommentIDEnv)
 	if rawID == "" && comment.owner == "" {
-		commentID, found, err := github.findStickyComment(ctx, prNumber, planCommentMarker)
+		commentID, _, err := github.findStickyComment(ctx, prNumber, planCommentMarker)
 		if err != nil {
 			slog.ErrorContext(ctx, "find plan comment", "pr", prNumber, "err", err)
 
@@ -55,7 +53,6 @@ func (service Service) findPlanComment(
 		}
 
 		comment.id = commentID
-		comment.previous = found
 
 		return comment, nil
 	}
@@ -66,7 +63,6 @@ func (service Service) findPlanComment(
 	}
 
 	comment.id = commentID
-	comment.previous = env(planCommentNewEnv) != "true"
 	if err := comment.checkOwner(ctx); err != nil {
 		return nil, err
 	}
@@ -74,8 +70,7 @@ func (service Service) findPlanComment(
 	return comment, nil
 }
 
-// Check ownership before submitting jobs and before each edit. A newer run
-// replaces the marker even when it retries the same commit.
+// Check the attempt marker before submitting jobs and before each edit.
 func (comment *planComment) checkOwner(ctx context.Context) error {
 	if comment.owner == "" {
 		return nil
@@ -179,12 +174,17 @@ func planErrorLog(message string, env func(string) string) string {
 }
 
 func (comment *planComment) publish(ctx context.Context, pages []string) error {
+	marker := planCommentMarker
+	if comment.owner != "" {
+		marker = comment.owner
+	}
+
 	commentID, err := comment.series.publish(
 		ctx,
 		comment.github,
 		comment.prNumber,
 		comment.id,
-		planCommentMarker,
+		marker,
 		pages,
 		comment.checkOwner,
 	)

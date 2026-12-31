@@ -37,7 +37,6 @@ runs:
         TOFU_WORKFLOWS: ${{ steps.setup.outputs.binary }}
         TERRAKUBE_CHECKOUT_PATH: ${{ inputs.path }}
         TERRAKUBE_PLAN_COMMENT_ID: ${{ steps.prepare.outputs.id }}
-        TERRAKUBE_PLAN_COMMENT_NEW: ${{ steps.prepare.outputs.created }}
         TERRAKUBE_PLAN_RUN_URL: ${{ steps.prepare.outputs.run }}
         TERRAKUBE_PLAN_OWNER: ${{ steps.prepare.outputs.owner }}
         TERRAKUBE_PLAN_CHECKS: ${{ inputs.plan-checks }}
@@ -49,5 +48,6 @@ runs:
       working-directory: ${{ github.action_path }}
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
+        TERRAKUBE_PLAN_COMMENT_ID: ${{ steps.prepare.outputs.id }}
         STATUS: ${{ job.status == 'cancelled' && 'cancelled' || 'failed' }}
       run: node comment.cjs "$STATUS"

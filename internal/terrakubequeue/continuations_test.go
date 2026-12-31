@@ -5,6 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -32,6 +36,71 @@ func commentTestClient(t *testing.T, mock *mockGitHubHTTP) githubClient {
 	return client
 }
 
+func TestPlanActionRetry(t *testing.T) {
+	mock := newMockGitHubHTTP()
+	server := httptest.NewServer(mock)
+	defer server.Close()
+
+	dir := t.TempDir()
+	event := filepath.Join(dir, "event.json")
+	if err := os.WriteFile(
+		event,
+		[]byte(`{"pull_request":{"number":42,"head":{"sha":"abc"}}}`),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(mode, attempt, id string) {
+		t.Helper()
+
+		cmd := exec.CommandContext(
+			t.Context(),
+			"node",
+			"../../actions/terrakube-plan/comment.cjs",
+			mode,
+		)
+		cmd.Env = []string{
+			githubAuthEnv + "=" + testGitHubToken,
+			githubAPIURLEnv + "=" + server.URL,
+			githubRepositoryEnv + "=" + submitTestRepoName,
+			planCommentIDEnv + "=" + id,
+			"GITHUB_SERVER_URL=https://github.com",
+			"GITHUB_RUN_ID=42",
+			"GITHUB_RUN_ATTEMPT=" + attempt,
+			"GITHUB_EVENT_PATH=" + event,
+			"GITHUB_OUTPUT=" + filepath.Join(dir, "outputs"),
+		}
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("comment action: %v: %s", err, output)
+		}
+	}
+
+	comments := func() []mockGitHubComment {
+		mock.mu.Lock()
+		defer mock.mu.Unlock()
+
+		return slices.Clone(mock.comments)
+	}
+
+	run("prepare", "1", "")
+	run("prepare", "2", "")
+
+	before := comments()
+	if len(before) != 2 {
+		t.Fatalf("expected two attempts, got %v", before)
+	}
+
+	run("cancelled", "1", fmt.Sprint(before[0].ID))
+	run("failed", "1", fmt.Sprint(before[1].ID))
+
+	after := comments()
+	if len(after) != 2 || !strings.Contains(after[0].Body, "canceled this run") ||
+		after[1].Body != before[1].Body || !strings.Contains(after[1].Body, "/attempts/2") {
+		t.Fatalf("unexpected attempt comments: %v", after)
+	}
+}
+
 func TestPlanCommentContinuations(t *testing.T) {
 	mock := newMockGitHubHTTP()
 	owner := prepareTestComment(mock, "abc")
@@ -55,7 +124,7 @@ func TestPlanCommentContinuations(t *testing.T) {
 		t.Fatalf("unexpected links or plan output: %v", mock.comments)
 	}
 
-	// The next workflow run replaces the primary body before the CLI starts.
+	// The CLI resumes the original attempt and removes only its obsolete parts.
 	mock.comments[0] = initial
 	other := mockGitHubComment{
 		ID:   201,
@@ -68,6 +137,19 @@ func TestPlanCommentContinuations(t *testing.T) {
 		Body: strings.Replace(last.Body, "terrakube-plan", "terrakube-main-plan", 1),
 	}
 	mock.comments = append(mock.comments, other, mainPlan)
+	retryOwner := strings.Replace(owner, ":42:1:", ":42:2:", 1)
+	mock.comments = append(
+		mock.comments,
+		mockGitHubComment{
+			ID:   203,
+			Body: strings.Replace(initial.Body, owner, retryOwner, 1),
+		},
+	)
+	second := planComment{github: client, prNumber: testPRNumber, id: 203, owner: retryOwner}
+	if err := second.publish(t.Context(), []string{pages[0], "retry output"}); err != nil {
+		t.Fatal(err)
+	}
+
 	retry := planComment{github: client, prNumber: testPRNumber, id: initial.ID, owner: owner}
 	if err := retry.progress(t.Context(), planConfig{}, "abc", nil); err != nil {
 		t.Fatal(err)
@@ -77,7 +159,8 @@ func TestPlanCommentContinuations(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(mock.comments) != 4 || mock.postCount != 2 ||
+	if len(mock.comments) != 6 || mock.postCount != 3 ||
+		!strings.HasSuffix(mock.comments[5].Body, "retry output") ||
 		mock.comments[1].ID != middle.ID || !strings.HasSuffix(mock.comments[1].Body, "revised") ||
 		mock.comments[2].Body != other.Body || mock.comments[3].Body != mainPlan.Body {
 		t.Fatalf(

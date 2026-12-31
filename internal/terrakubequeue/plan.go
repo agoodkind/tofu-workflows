@@ -64,14 +64,12 @@ type planConfig struct {
 	manualMaintenanceLabel string
 }
 
-// Plan runs Terrakube plan-only jobs for enrolled workspaces changed on a pull
-// request, cancels superseded active plan jobs for the same pull request, and
-// posts results in a sticky pull request comment.
+// Plan runs plan-only jobs and updates the pull request comment.
 //
-// Plan reads enrollments from origin/main, validates enrollments at Head,
-// computes affected enabled workspaces still enrolled at Head from
-// merge-base(Base, Head) to Head, and returns immediately when zero workspaces
-// are affected and no existing plan comment is present.
+// Plan reads enrollments from origin/main and validates them at Head.
+// It compares Head with the merge base to find affected workspaces that
+// remain active at Head. It reuses eligible jobs for the current commit
+// and lets jobs for earlier commits finish.
 //
 // Example: run PR plans against a checkout with pull request #42 metadata.
 //
@@ -149,7 +147,7 @@ func (service Service) runPlan(ctx context.Context, request PlanRequest) error {
 		return err
 	}
 
-	if len(affected) == 0 && !comment.previous {
+	if len(affected) == 0 {
 		return service.finishEmptyPRPlan(ctx, comment, headSHA)
 	}
 
@@ -168,19 +166,9 @@ func (service Service) runPlan(ctx context.Context, request PlanRequest) error {
 
 	prComment := fmt.Sprintf(prCommentFormat, request.PRNumber)
 
-	existingByWorkspace, err := service.cancelSupersededPRPlans(
-		ctx,
-		cfg,
-		targets,
-		prComment,
-		headSHA,
-	)
+	existingByWorkspace, err := service.lookupPRPlans(ctx, cfg, affected, prComment)
 	if err != nil {
 		return err
-	}
-
-	if len(affected) == 0 {
-		return service.finishEmptyPRPlan(ctx, comment, headSHA)
 	}
 
 	jobs, err := service.submitOrReusePRPlans(
@@ -431,15 +419,13 @@ func (service Service) verifyPlanTargets(
 	return nil
 }
 
-func (service Service) cancelSupersededPRPlans(
+func (service Service) lookupPRPlans(
 	ctx context.Context,
 	cfg planConfig,
 	targets []Target,
 	prComment string,
-	headSHA string,
 ) (map[string][]reconcile.Job, error) {
 	existingByWorkspace := make(map[string][]reconcile.Job, len(targets))
-	cancelledCount := 0
 
 	for _, entry := range targets {
 		api := service.planAPIClient(cfg, entry.WorkspaceID)
@@ -452,45 +438,6 @@ func (service Service) cancelSupersededPRPlans(
 		}
 
 		existingByWorkspace[entry.WorkspaceID] = jobs
-
-		for _, job := range jobs {
-			if !isActiveStatus(job.Status) || strings.EqualFold(job.Commit, headSHA) {
-				continue
-			}
-
-			if err := api.discardRun(ctx, job.ID); err != nil {
-				slog.ErrorContext(
-					ctx,
-					"cancel superseded PR plan job",
-					"workspace",
-					entry.Name,
-					"job",
-					job.ID,
-					"err",
-					err,
-				)
-
-				return nil, fmt.Errorf(
-					"cancel superseded PR plan job %s for %s: %w",
-					job.ID,
-					entry.Name,
-					err,
-				)
-			}
-
-			cancelledCount++
-		}
-	}
-
-	if cancelledCount > 0 {
-		slog.InfoContext(
-			ctx,
-			"cancelled superseded Terrakube PR plan jobs",
-			"count",
-			cancelledCount,
-			"head_commit",
-			headSHA,
-		)
 	}
 
 	return existingByWorkspace, nil
