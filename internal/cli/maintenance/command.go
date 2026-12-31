@@ -11,11 +11,13 @@ import (
 type operation string
 
 const (
-	begin         operation = "begin"
-	statusCommand operation = "status"
-	verify        operation = "verify"
-	resume        operation = "resume"
-	inspectArgs             = 3
+	maintenanceRecordEnv           = "TERRAKUBE_MAINTENANCE_RECORD"
+	verifiedChangeEnv              = "TERRAKUBE_VERIFIED_CHANGE"
+	begin                operation = "begin"
+	statusCommand        operation = "status"
+	verify               operation = "verify"
+	resume               operation = "resume"
+	inspectArgs                    = 3
 )
 
 var errRecordPath = errors.New(
@@ -54,7 +56,7 @@ func NewCmd() *cobra.Command {
 			Use:  string(verb),
 			Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
-				path := os.Getenv("TERRAKUBE_MAINTENANCE_RECORD")
+				path := os.Getenv(maintenanceRecordEnv)
 				if path == "" {
 					return errRecordPath
 				}

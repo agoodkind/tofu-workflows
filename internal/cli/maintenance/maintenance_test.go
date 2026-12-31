@@ -231,7 +231,7 @@ func TestDrainAndResume(t *testing.T) {
 		t.Fatal("resumed without recovery evidence")
 	}
 
-	t.Setenv("TERRAKUBE_VERIFIED_CHANGE", "CHANGE")
+	t.Setenv(verifiedChangeEnv, "CHANGE")
 	if err := perform(verify); err != nil || !canaryRan {
 		t.Fatalf("canary: %v", err)
 	}
