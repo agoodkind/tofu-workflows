@@ -29,6 +29,18 @@ func renderComments(
 	orgID string,
 	jobs []trackedJob,
 ) ([]string, error) {
+	return renderCommentsWithDetails(first, heading, kind, dashboardURL, orgID, jobs, true)
+}
+
+func renderCommentsWithDetails(
+	first string,
+	heading string,
+	kind runKind,
+	dashboardURL string,
+	orgID string,
+	jobs []trackedJob,
+	includeDetails bool,
+) ([]string, error) {
 	if summary := queueSummary(jobs); summary != "" {
 		first += summary + "\n\n"
 	}
@@ -60,6 +72,10 @@ func renderComments(
 	logBudget := maxCommentBytes - size
 
 	for _, job := range jobs {
+		if !includeDetails {
+			break
+		}
+
 		content, language := workspaceOutput(job, kind)
 		if content == "" {
 			continue

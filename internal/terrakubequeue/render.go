@@ -92,6 +92,7 @@ type trackedJob struct {
 	workspaceName string
 	workspaceID   string
 	jobID         string
+	checkURL      string
 	status        reconcile.Status
 	counts        resourceCounts
 	output        string
@@ -448,7 +449,15 @@ func renderPlanResults(
 		first += warning
 	}
 
-	return renderComments(first, header, runKindPlan, cfg.dashboardURL, cfg.organization, jobs)
+	return renderCommentsWithDetails(
+		first,
+		header,
+		runKindPlan,
+		cfg.dashboardURL,
+		cfg.organization,
+		jobs,
+		!cfg.compactComments,
+	)
 }
 
 func renderJobComment(
@@ -469,14 +478,15 @@ func renderJobComment(
 }
 
 type workspaceRun struct {
-	Name, JobID, URL string
+	Name, JobID, URL, CheckURL string
 }
 
 func (job trackedJob) run(dashboardURL, orgID string) workspaceRun {
 	return workspaceRun{
-		Name:  job.workspaceName,
-		JobID: job.jobID,
-		URL:   formatRunURL(dashboardURL, orgID, job.workspaceID, job.jobID),
+		Name:     job.workspaceName,
+		JobID:    job.jobID,
+		URL:      formatRunURL(dashboardURL, orgID, job.workspaceID, job.jobID),
+		CheckURL: job.checkURL,
 	}
 }
 
