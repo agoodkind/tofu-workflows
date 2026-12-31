@@ -6,26 +6,26 @@ Two independent checks decide whether a change requires operator maintenance. On
 
 After OpenTofu builds a plan, Terrakube converts that plan into JSON and sends it to `tofu-workflows maintenance inspect`. The inspector treats unknown changes inside protected workspaces as unsafe and allows only changes it can prove are safe.
 
-```text
-Saved OpenTofu plan (JSON)
-  |
-  +-- Workspace outside protected list? ------------> Allow
-  |
-  +-- Invalid or errored JSON plan? ----------------> Fail check
-  |
-  +-- Check each resource change:
-        |
-        +-- Data source or unchanged resource? -----> Skip
-        |
-        +-- In-place pveguest_download update? -----> Skip
-        |
-        +-- Proxmox VM resource?
-        |     |
-        |     +-- In-place tags-only update? -------> Skip
-        |     +-- In-place memory update? ----------> Flag (restart risk)
-        |     +-- Any other change or unknown ID? --> Flag (verify VM)
-        |
-        +-- Any other resource change? -------------> Flag (workspace role)
+```mermaid
+flowchart TD
+    Start["Saved OpenTofu plan (JSON)"] --> Protected{"Workspace in protected list?"}
+    Protected -->|No| Allow["Allow"]
+    Protected -->|Yes| Valid{"Valid non-errored JSON plan?"}
+    Valid -->|No| Fail["Fail check"]
+    Valid -->|Yes| Loop["Check each resource change"]
+    Loop --> DataNoop{"Data source or no-op?"}
+    DataNoop -->|Yes| Skip1["Skip"]
+    DataNoop -->|No| Download{"In-place pveguest_download update?"}
+    Download -->|Yes| Skip2["Skip"]
+    Download -->|No| IsVM{"Proxmox VM resource?"}
+    IsVM -->|No| FlagRole["Flag with workspace role"]
+    IsVM -->|Yes| KnownVM{"VM ID in protected guest map?"}
+    KnownVM -->|No| FlagUnknown["Flag to verify VM"]
+    KnownVM -->|Yes| TagsOnly{"In-place tags-only update?"}
+    TagsOnly -->|Yes| Skip3["Skip"]
+    TagsOnly -->|No| MemoryChange{"In-place memory update?"}
+    MemoryChange -->|Yes| FlagRestart["Flag for restart risk"]
+    MemoryChange -->|No| FlagVM["Flag to verify VM"]
 ```
 
 The inspector first checks whether the current workspace matches the configured protected list. When a workspace does not appear on that list, the inspector exits cleanly without flagging any resource.
