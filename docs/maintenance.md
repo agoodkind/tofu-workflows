@@ -74,7 +74,9 @@ An operator can also add the `requires-maintenance` label to any pull request. D
 
 ## Review a false positive
 
-After reviewing every affected workspace, the repository owner can add `false-positive-enforce` to request a new plan. Terrakube prints maintenance warnings and continues. Destruction checks and `requires-maintenance` still block the pull request.
+After reviewing every affected workspace, the repository owner can add `maintenance-false-positive` to request a new plan. Terrakube prints maintenance warnings and continues. Destruction checks and `requires-maintenance` still block the pull request.
+
+Keep the label on merged pull requests. Search GitHub for `is:pr is:merged label:maintenance-false-positive` to count those pull requests. Each pull request counts once, even when several workspaces report warnings.
 
 Remove the label to restore enforcement. After a push, remove and reapply the label only after reviewing the new plan. Apply checks the exact merge, the owner's label event before merge, and a successful report plan for each workspace at the final pull request commit. The exception covers all changes in each qualifying workspace, including drift that Terrakube detects during apply.
 
