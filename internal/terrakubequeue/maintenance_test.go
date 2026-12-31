@@ -29,7 +29,7 @@ func TestReviewedMaintenanceApply(t *testing.T) {
 							return jsonResponse(
 								http.StatusOK,
 								fmt.Sprintf(
-									`[{"number":42,"merged_at":"2026-01-02T00:00:00Z","merge_commit_sha":%q,"head":{"sha":%q},"base":{"ref":"main"},"labels":[{"name":"false-positive-enforce"}]}]`,
+									`[{"number":42,"merged_at":"2026-01-02T00:00:00Z","merge_commit_sha":%q,"head":{"sha":%q},"base":{"ref":"main"},"labels":[{"name":"maintenance-false-positive"}]}]`,
 									merge,
 									head,
 								),
@@ -38,7 +38,7 @@ func TestReviewedMaintenanceApply(t *testing.T) {
 							return jsonResponse(
 								http.StatusOK,
 								fmt.Sprintf(
-									`[{"event":"labeled","actor":{"login":%q},"created_at":"2026-01-01T00:00:00Z","label":{"name":"false-positive-enforce"}}]`,
+									`[{"event":"labeled","actor":{"login":%q},"created_at":"2026-01-01T00:00:00Z","label":{"name":"maintenance-false-positive"}}]`,
 									test.actor,
 								),
 							), nil
@@ -115,7 +115,7 @@ func TestReviewedPlanApprovedChecksEventActorAttemptAndLabels(t *testing.T) {
 		want    bool
 	}{
 		{
-			name:    "owner labeled false-positive-enforce on first attempt",
+			name:    "owner labeled maintenance-false-positive on first attempt",
 			action:  labeledEventAction,
 			label:   reviewedLabel,
 			actor:   "example",
