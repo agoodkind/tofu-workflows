@@ -13,7 +13,7 @@ import (
 const (
 	reviewedPlanEnv        = "TERRAKUBE_REVIEWED_PLAN_TEMPLATE_ID"
 	reviewedApplyEnv       = "TERRAKUBE_REVIEWED_APPLY_TEMPLATE_ID"
-	reviewedLabel          = "false-positive-enforce"
+	reviewedLabel          = "maintenance-false-positive"
 	manualMaintenanceLabel = "requires-maintenance"
 	githubActorEnv         = "GITHUB_ACTOR"
 	labeledEventAction     = "labeled"
