@@ -15,9 +15,7 @@ flowchart TD
     Valid -->|Yes| Loop["Check each resource change"]
     Loop --> DataNoop{"Data source or no-op?"}
     DataNoop -->|Yes| Skip1["Skip"]
-    DataNoop -->|No| Scoped{"Per-workspace entry for unprotected workspace in secrets-config or terrakube-workspaces?"}
-    Scoped -->|Yes| SkipScoped["Skip"]
-    Scoped -->|No| Download{"In-place pveguest_download update?"}
+    DataNoop -->|No| Download{"In-place pveguest_download update?"}
     Download -->|Yes| Skip2["Skip"]
     Download -->|No| IsVM{"Proxmox VM resource?"}
     IsVM -->|No| FlagRole["Flag with workspace role"]
@@ -30,7 +28,7 @@ flowchart TD
     MemoryChange -->|No| FlagVM["Flag to verify VM"]
 ```
 
-The inspector first checks whether the current workspace matches the configured protected list. When a workspace does not appear on that list, the inspector exits cleanly without flagging any resource.
+The inspector checks which workspace runs the plan. For example, a schedule in `terrakube-deployments` runs automatically. A schedule in `terrakube-workspaces` triggers a maintenance warning even when it schedules an ordinary application.
 
 Protected workspaces and the infrastructure they control:
 
@@ -52,7 +50,6 @@ Per-resource classification rules inside a protected workspace:
 | Planned change | Inspector decision | Reason |
 | --- | --- | --- |
 | Read-only data lookup or `no-op` resource | Skip | OpenTofu does not change live infrastructure. |
-| Per-workspace credential or workspace entry for an unprotected workspace inside `secrets-config` or `terrakube-workspaces` | Skip | Adding or updating an ordinary workspace cannot interrupt Terrakube or active runs. |
 | In-place update on `pveguest_download` | Skip | Routine file downloads on the guest do not stop the VM. |
 | In-place update on VM `129`, `130`, or `131` that changes only `tags` | Skip | Proxmox updates VM tags without restarting the guest. |
 | In-place update on VM `129`, `130`, or `131` that changes `memory` | Flag | Proxmox can restart that VM to apply the new memory size. |

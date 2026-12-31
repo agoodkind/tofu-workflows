@@ -55,7 +55,7 @@ func TestProtectedPlan(t *testing.T) {
 	}
 }
 
-func TestScopedWorkspaceEntries(t *testing.T) {
+func TestWorkspaceOwnership(t *testing.T) {
 	rules := []byte(
 		`{"workspaces":{"secrets-config":"workspace credentials","terrakube-service":"Terrakube and its database","terrakube-workspaces":"Terrakube scheduling"},"guests":{"131":"executors"}}`,
 	)
@@ -65,10 +65,31 @@ func TestScopedWorkspaceEntries(t *testing.T) {
 		block                                  bool
 	}{
 		{
-			name:         "unprotected secrets role",
+			name:         "ordinary role in protected workspace",
 			workspace:    "secrets-config",
 			resourceType: "vault_approle_auth_backend_role",
 			address:      `vault_approle_auth_backend_role.workspace["cloudflare-waf-silver-flare"]`,
+			block:        true,
+		},
+		{
+			name:         "ordinary credentials",
+			workspace:    "secrets-workspaces",
+			resourceType: "vault_approle_auth_backend_role",
+			address:      `vault_approle_auth_backend_role.workspace["cloudflare-waf-silver-flare"]`,
+			block:        false,
+		},
+		{
+			name:         "ordinary schedule",
+			workspace:    "terrakube-deployments",
+			resourceType: "terrakube_workspace_schedule",
+			address:      "terrakube_workspace_schedule.broker_webhooks",
+			block:        false,
+		},
+		{
+			name:         "application VM",
+			workspace:    "vp6670-guests",
+			resourceType: "proxmox_virtual_environment_vm",
+			address:      "module.vm.server",
 			block:        false,
 		},
 		{
@@ -86,11 +107,11 @@ func TestScopedWorkspaceEntries(t *testing.T) {
 			block:        true,
 		},
 		{
-			name:         "unprotected terrakube workspace",
+			name:         "ordinary deployment in protected workspace",
 			workspace:    "terrakube-workspaces",
 			resourceType: "terrakube_workspace_vcs",
 			address:      `terrakube_workspace_vcs.workspace["cloudflare-waf-silver-flare"]`,
-			block:        false,
+			block:        true,
 		},
 		{
 			name:         "protected terrakube workspace variable",
@@ -135,7 +156,8 @@ func TestScopedWorkspaceEntries(t *testing.T) {
 						&out,
 						enforce,
 					)
-					if errors.Is(inspectErr, errUnsafe) != (tc.block && enforce) ||
+					if (inspectErr != nil && !errors.Is(inspectErr, errUnsafe)) ||
+						errors.Is(inspectErr, errUnsafe) != (tc.block && enforce) ||
 						strings.Contains(out.String(), "Maintenance required:") != tc.block {
 						t.Fatalf("inspection returned %v, %s", inspectErr, out.String())
 					}
