@@ -84,6 +84,20 @@ type planConfig struct {
 //	})
 //	fmt.Println(err) // <nil> when every affected workspace plan succeeds
 func (service Service) Plan(ctx context.Context, request PlanRequest) error {
+	err := service.runPlan(ctx, request)
+	if err == nil || ctx.Err() != nil || service.deps.Environment(planOwnerEnv) == "" {
+		return err
+	}
+
+	reportErr := service.reportPlanError(ctx, request, err)
+	if reportErr != nil && !errors.Is(reportErr, errPlanSuperseded) {
+		slog.ErrorContext(ctx, "report plan failure", "err", reportErr)
+	}
+
+	return err
+}
+
+func (service Service) runPlan(ctx context.Context, request PlanRequest) error {
 	baseSHA, headSHA, branch, err := validatePlanRequest(request)
 	if err != nil {
 		return err
@@ -688,7 +702,7 @@ func (service Service) evaluatePlanOutcome(
 		}
 
 		result = gateErr
-	} else if link := service.deps.Environment("TERRAKUBE_PLAN_RUN_URL"); link != "" {
+	} else if link := service.deps.Environment(planRunURLEnv); link != "" {
 		failure, err := renderTemplate("failedPlan", link)
 		if err != nil {
 			return "", planGateState{}, nil, err

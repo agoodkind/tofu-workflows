@@ -652,6 +652,142 @@ func TestPlanZeroAffectedWithoutExistingCommentMakesNoTerrakubeOrPostCalls(t *te
 	}
 }
 
+func TestPlanReportsDeniedDiscard(t *testing.T) {
+	fixture := createSubmitFixture(t)
+	head := commitOnBranch(
+		t,
+		fixture,
+		testPRFeatureBranch,
+		true,
+		map[string]string{submitTestUnrelatedFile: "reverted edits"},
+		"Revert changes",
+	)
+	queue := newMockTerrakubeHTTP(testPlanOIDCToken)
+	queue.addJob(&mockTerrakubeJob{
+		id:          "3874",
+		workspaceID: submitTestAlphaWSID,
+		comments:    "pr-42",
+		templateID:  testPlanTemplateID,
+		commitID:    fixture.alphaEdit,
+		statuses:    []reconcile.Status{reconcile.StatusRunning},
+	})
+	server := httptest.NewTLSServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/actions/discard") {
+				w.WriteHeader(http.StatusForbidden)
+
+				return
+			}
+
+			queue.ServeHTTP(w, r)
+		}),
+	)
+	defer server.Close()
+
+	mock := newMockGitHubHTTP()
+	github := httptest.NewServer(mock)
+	defer github.Close()
+
+	env := map[string]string{
+		githubRepositoryEnv: submitTestRepoName,
+		githubAuthEnv:       testGitHubToken,
+		githubAPIURLEnv:     github.URL,
+		apiURLEnv:           server.URL + "/api/v1",
+		organizationIDEnv:   submitTestOrgID,
+		templateIDEnv:       submitTestTemplateID,
+		planTemplateIDEnv:   testPlanTemplateID,
+		planCommentIDEnv:    "101",
+		planOwnerEnv:        prepareTestComment(mock, head),
+		planRunURLEnv:       "https://example.org/runs/42",
+	}
+	service := NewService(Dependencies{
+		Environment: func(key string) string { return env[key] },
+		Token:       func(context.Context, string) (string, error) { return testPlanOIDCToken, nil },
+		HTTPClient:  server.Client(),
+	})
+	err := service.Plan(
+		t.Context(),
+		PlanRequest{
+			Checkout: fixture.local,
+			Base:     fixture.alphaEdit,
+			Head:     head,
+			Branch:   testPRFeatureBranch,
+			PRNumber: testPRNumber,
+		},
+	)
+	if err == nil || !strings.Contains(err.Error(), "discard run 3874 returned 403 Forbidden") {
+		t.Fatalf("expected discard failure, got %v", err)
+	}
+
+	body := mock.comments[0].Body
+	if !strings.Contains(body, "    Error: plan PR #42 at "+head+": "+err.Error()) ||
+		!strings.Contains(body, env[planRunURLEnv]) || strings.Contains(body, env[planOwnerEnv]) {
+		t.Fatalf("unexpected failure comment:\n%s", body)
+	}
+}
+
+func TestPlanErrorRetainsProgressAndProtectsFinalResults(t *testing.T) {
+	const head = "51c5ee51d099c5e49764ef35d7256c49c4afe47b"
+	const progress = "| workspace | completed |"
+
+	mock := newMockGitHubHTTP()
+	owner := prepareTestComment(mock, head)
+	mock.comments[0].Body = planCommentMarker + "\n" + owner + "\n### Plan\n\n" + progress
+	server := httptest.NewServer(mock)
+	defer server.Close()
+
+	env := map[string]string{
+		githubRepositoryEnv: submitTestRepoName,
+		githubAuthEnv:       testGitHubToken,
+		githubAPIURLEnv:     server.URL,
+		planCommentIDEnv:    "101",
+		planOwnerEnv:        owner,
+		planRunURLEnv:       "https://github.com/agoodkind/configs/actions/runs/53026472143/attempts/1",
+	}
+	service := NewService(Dependencies{
+		Environment: func(key string) string { return env[key] },
+		HTTPClient:  server.Client(),
+	})
+	request := PlanRequest{PRNumber: 1711, Head: head}
+	cause := errors.New(
+		"cancel superseded PR plan job 3874 for kubernetes-tack-qa-suburban: " +
+			"queue reconciliation failed: Terrakube discard run 3874 returned 403 Forbidden",
+	)
+	if err := service.reportPlanError(t.Context(), request, cause); err != nil {
+		t.Fatal(err)
+	}
+
+	body := mock.comments[0].Body
+	if !strings.Contains(body, "    Error: plan PR #1711 at "+head+": "+cause.Error()) ||
+		!strings.Contains(body, progress) {
+		t.Fatalf("missing error or workspace results:\n%s", body)
+	}
+
+	err := service.reportPlanError(t.Context(), request, cause)
+	if !errors.Is(err, errPlanSuperseded) || mock.patchCount != 1 {
+		t.Fatalf("final comment received %d updates, error %v", mock.patchCount, err)
+	}
+}
+
+func TestPlanErrorLog(t *testing.T) {
+	env := func(key string) string {
+		if key == githubAuthEnv {
+			return "example-credential"
+		}
+
+		return ""
+	}
+	log := planErrorLog("failure\nexample-credential\nAuthorization: Bearer private", env)
+	if log != "    failure\n    [redacted]\n    [redacted]\n" {
+		t.Fatalf("unexpected sanitized log: %q", log)
+	}
+
+	log = planErrorLog(strings.Repeat("x", maxPlanErrorBytes)+"end", env)
+	if !strings.Contains(log, "Earlier output omitted") || !strings.HasSuffix(log, "end\n") {
+		t.Fatal("expected the end of the error after truncation")
+	}
+}
+
 func TestPreparedPlanWithoutChanges(t *testing.T) {
 	fixture := createSubmitFixture(t)
 	head := commitOnBranch(

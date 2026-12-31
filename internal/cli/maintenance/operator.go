@@ -310,7 +310,7 @@ func (sessionState *session) verify() error {
 		return err
 	}
 
-	if os.Getenv("TERRAKUBE_VERIFIED_CHANGE") != sessionState.data["change"] {
+	if os.Getenv(verifiedChangeEnv) != sessionState.data["change"] {
 		return errAttestation
 	}
 
