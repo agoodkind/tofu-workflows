@@ -6,7 +6,7 @@
 
 {{define "row" -}}
 <tr><td><code>{{.Name | html}}</code></td><td valign="top">{{template "changes" .}}</td><td valign="top">
-{{- if .URL}}{{template "runLink" .}}{{else if .JobID}}<code>#{{.JobID | html}}</code>{{else}}-{{end -}}
+{{- if and .CheckURL .URL}}<a href="{{.CheckURL | html}}">Check</a> · <a href="{{.URL | html}}">Terrakube #{{.JobID | html}}</a>{{else if .CheckURL}}<a href="{{.CheckURL | html}}">Check</a>{{else if .URL}}{{template "runLink" .}}{{else if .JobID}}<code>#{{.JobID | html}}</code>{{else}}-{{end -}}
 </td></tr>
 {{end}}
 

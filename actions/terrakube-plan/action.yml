@@ -10,6 +10,10 @@ inputs:
     description: GitHub token used to read and update pull request comments.
     required: false
     default: ${{ github.token }}
+  plan-checks:
+    description: Publish one GitHub Check Run per affected workspace with its plan diff.
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -36,6 +40,7 @@ runs:
         TERRAKUBE_PLAN_COMMENT_NEW: ${{ steps.prepare.outputs.created }}
         TERRAKUBE_PLAN_RUN_URL: ${{ steps.prepare.outputs.run }}
         TERRAKUBE_PLAN_OWNER: ${{ steps.prepare.outputs.owner }}
+        TERRAKUBE_PLAN_CHECKS: ${{ inputs.plan-checks }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: '"$TOFU_WORKFLOWS" queue plan'
     - name: Report an interrupted plan

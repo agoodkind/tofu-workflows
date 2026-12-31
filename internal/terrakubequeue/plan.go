@@ -56,6 +56,7 @@ type planConfig struct {
 	dashboardURL    string
 	expectedOrigin  string
 	baseBranch      string
+	compactComments bool
 }
 
 // Plan runs Terrakube plan-only jobs for enrolled workspaces changed on a pull
@@ -568,10 +569,26 @@ func (service Service) publishAndFinishPRPlans(
 	headTargets []Target,
 	jobs []trackedJob,
 ) error {
+	planChecks, err := service.shouldPublishPlanChecks()
+	if err != nil {
+		return err
+	}
+
+	cfg.compactComments = planChecks
+
+	checks := newPlanCheckPublisher(comment.github, comment.prNumber, headSHA, cfg, planChecks)
+	if err := checks.syncProgress(ctx, jobs); err != nil {
+		return err
+	}
+
 	polling := jobPolling{
 		wait:  service.deps.WaitPlan,
 		plans: jobs,
 		progress: func() error {
+			if err := checks.syncProgress(ctx, jobs); err != nil {
+				return err
+			}
+
 			return comment.progress(ctx, cfg, headSHA, jobs)
 		},
 	}
@@ -586,46 +603,23 @@ func (service Service) publishAndFinishPRPlans(
 		return err
 	}
 
-	result := failedJobsError(ctx, jobs)
-	var coupledPairs []coupledDestroyPair
-	var destroyBlocked bool
-	heading := planCommentHeading
-	if result == nil {
-		var gateErr error
-		var fatalErr error
-		coupledPairs, destroyBlocked, gateErr, fatalErr = evaluatePlanGates(
-			ctx,
-			comment,
-			headTargets,
-			jobs,
-		)
-		if fatalErr != nil {
-			return fatalErr
-		}
-
-		result = gateErr
-	} else if link := service.deps.Environment("TERRAKUBE_PLAN_RUN_URL"); link != "" {
-		failure, err := renderTemplate("failedPlan", link)
-		if err != nil {
-			return err
-		}
-
-		heading += failure
+	heading, gates, result, err := service.evaluatePlanOutcome(ctx, comment, headTargets, jobs)
+	if err != nil {
+		return err
 	}
 
-	if label := service.deps.Environment("TERRAKUBE_MAINTENANCE_LABEL"); label != "" {
-		manual, labelErr := comment.github.hasLabel(ctx, comment.prNumber, label)
-		if labelErr != nil {
-			return labelErr
-		}
-
-		if manual {
-			heading += " (operator maintenance required)"
-			result = errors.Join(result, errManualMaintenance)
-		}
+	if err := checks.finish(ctx, jobs, gates); err != nil {
+		return err
 	}
 
-	pages, err := renderPlanResults(heading, headSHA, cfg, jobs, destroyBlocked, coupledPairs)
+	pages, err := renderPlanResults(
+		heading,
+		headSHA,
+		cfg,
+		jobs,
+		gates.destroyBlocked,
+		gates.coupledPairs,
+	)
 	if err != nil {
 		return err
 	}
@@ -643,6 +637,54 @@ func (service Service) publishAndFinishPRPlans(
 	}
 
 	return result
+}
+
+func (service Service) evaluatePlanOutcome(
+	ctx context.Context,
+	comment *planComment,
+	headTargets []Target,
+	jobs []trackedJob,
+) (string, planGateState, error, error) {
+	result := failedJobsError(ctx, jobs)
+	var gates planGateState
+	heading := planCommentHeading
+	if result == nil {
+		var gateErr error
+		var fatalErr error
+		gates.coupledPairs, gates.destroyBlocked, gateErr, fatalErr = evaluatePlanGates(
+			ctx,
+			comment,
+			headTargets,
+			jobs,
+		)
+		if fatalErr != nil {
+			return "", planGateState{}, nil, fatalErr
+		}
+
+		result = gateErr
+	} else if link := service.deps.Environment("TERRAKUBE_PLAN_RUN_URL"); link != "" {
+		failure, err := renderTemplate("failedPlan", link)
+		if err != nil {
+			return "", planGateState{}, nil, err
+		}
+
+		heading += failure
+	}
+
+	if label := service.deps.Environment("TERRAKUBE_MAINTENANCE_LABEL"); label != "" {
+		manual, labelErr := comment.github.hasLabel(ctx, comment.prNumber, label)
+		if labelErr != nil {
+			return "", planGateState{}, nil, labelErr
+		}
+
+		if manual {
+			gates.maintenanceRequired = true
+			heading += " (operator maintenance required)"
+			result = errors.Join(result, errManualMaintenance)
+		}
+	}
+
+	return heading, gates, result, nil
 }
 
 func evaluatePlanGates(

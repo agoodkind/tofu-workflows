@@ -83,6 +83,8 @@ When a release manifest changes, the queue reads its `commit` and reports the wo
 
 The [Terrakube plan action](actions/terrakube-plan/action.yml) runs `tofu-workflows queue plan` and updates the plan comment on each pull request. Caller jobs require `id-token: write` permission for the `terrakube-plan` OIDC audience and `pull-requests: write` permission to update the sticky plan comment. Each run claims the comment when it starts. Configure a concurrency group to cancel the previous run for that pull request.
 
+Set `plan-checks: 'true'` and grant `checks: write` permission to publish one GitHub Check Run (`Plan / <workspace>`) per affected workspace with its plan diff in the Checks tab while keeping the sticky pull request comment as a compact summary table linking to each Check Run and Terrakube run.
+
 ```yaml
 permissions:
   contents: read

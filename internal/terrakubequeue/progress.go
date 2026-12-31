@@ -128,13 +128,14 @@ func (comment *planComment) progress(
 	}
 
 	first := marker + "\n" + header + stackNotice(cfg.baseBranch)
-	pages, err := renderComments(
+	pages, err := renderCommentsWithDetails(
 		first,
 		header,
 		runKindPlan,
 		cfg.dashboardURL,
 		cfg.organization,
 		jobs,
+		!cfg.compactComments,
 	)
 	if err != nil {
 		return err
