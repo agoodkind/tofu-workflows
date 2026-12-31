@@ -1,4 +1,4 @@
-// GitHub Actions updates one status comment for the current pull request commit.
+// Each GitHub Actions attempt posts and updates its own plan comment.
 const { appendFileSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 
@@ -10,14 +10,6 @@ const status = {
   cancelled: '🚫 GitHub Actions canceled this run.',
 };
 const marker = markerTemplate.replace('{{key}}', 'terrakube-plan');
-
-async function findComment(api, path) {
-  for (let page = 1; ; page++) {
-    const comments = await api(`${path}?per_page=100&page=${page}`);
-    const plan = comments.find(comment => comment.body?.startsWith(marker));
-    if (plan || comments.length < 100) return plan;
-  }
-}
 
 function renderComment(mode, sha, metadata, run) {
   return template
@@ -35,22 +27,19 @@ async function updateComment(mode, pull, env, api) {
   const run = `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${runID}/attempts/${attempt}`;
   const owner = markerTemplate.replace('{{key}}', `terrakube-plan-run:${runID}:${attempt}:${sha}`);
   const active = `${marker}\n${owner}`;
-  const path = `issues/${pull.number}/comments`;
-  const comment = await findComment(api, path);
-
-  if (mode !== 'prepare') {
-    // A plan result or a newer run already replaced the status that this run posted.
-    if (!comment?.body.startsWith(`${active}\n`)) return;
-    const body = renderComment(mode, sha, marker, run);
-    await api(`issues/comments/${comment.id}`, 'PATCH', { body });
-    return;
+  if (mode === 'prepare') {
+    const body = renderComment(mode, sha, active, run);
+    const saved = await api(`issues/${pull.number}/comments`, 'POST', { body });
+    return { id: saved.id, owner, run };
   }
 
-  const body = renderComment(mode, sha, active, run);
-  const saved = comment
-    ? await api(`issues/comments/${comment.id}`, 'PATCH', { body })
-    : await api(path, 'POST', { body });
-  return { id: saved.id, created: !comment, owner, run };
+  if (!env.TERRAKUBE_PLAN_COMMENT_ID) return;
+  const path = `issues/comments/${env.TERRAKUBE_PLAN_COMMENT_ID}`;
+  const comment = await api(path);
+  // The CLI clears the attempt marker when it posts a result or a detailed error.
+  if (!comment.body.startsWith(`${active}\n`)) return;
+  const body = renderComment(mode, sha, marker, run);
+  await api(path, 'PATCH', { body });
 }
 
 async function main(mode, env) {
@@ -61,6 +50,7 @@ async function main(mode, env) {
       method,
       headers: {
         Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+        'X-GitHub-Api-Version': '2022-11-28',
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(payload),

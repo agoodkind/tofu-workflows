@@ -81,9 +81,9 @@ When a release manifest changes, the queue reads its `commit` and reports the wo
 
 ## Plan pull requests with the composite action
 
-The [Terrakube plan action](actions/terrakube-plan/action.yml) runs `tofu-workflows queue plan` and updates the plan comment on each pull request. Caller jobs require `id-token: write` permission for the `terrakube-plan` OIDC audience and `pull-requests: write` permission to update the sticky plan comment. Each run claims the comment when it starts. Configure a concurrency group to cancel the previous run for that pull request.
+The [Terrakube plan action](actions/terrakube-plan/action.yml) posts a new pull request comment for each workflow attempt, including retries of the same commit. Caller jobs require `id-token: write` permission for the `terrakube-plan` OIDC audience and `pull-requests: write` permission to update that comment with progress and results. Configure a concurrency group to cancel the previous GitHub Actions run for that pull request. Terrakube lets earlier plans finish. The new workflow reuses only eligible plans for the current commit.
 
-Set `plan-checks: 'true'` and grant `checks: write` permission to publish one GitHub Check Run (`Plan / <workspace>`) per affected workspace with its plan diff in the Checks tab while keeping the sticky pull request comment as a compact summary table linking to each Check Run and Terrakube run.
+Set `plan-checks: 'true'` and grant `checks: write` permission to publish one GitHub Check Run (`Plan / <workspace>`) per affected workspace with its plan diff in the Checks tab while keeping each attempt's comment as a compact summary table linking to each Check Run and Terrakube run.
 
 ```yaml
 permissions:
@@ -104,7 +104,7 @@ jobs:
 
 The action posts a preparation message before it checks out the pull request history and sets up the CLI. The summary table shows each workspace's status, change counts, and run link. Expand a workspace below the table to review field changes or failure details. If the commit affects zero enrolled workspaces, the action reports that result in the plan comment.
 
-When the plan exceeds one comment, follow the link at the bottom to read the next part. Each rerun updates the existing comments and removes any parts the new plan no longer needs.
+When the plan exceeds one comment, follow the link at the bottom to read the next part. Each attempt updates only its own parts.
 
 | Input | Default | Description |
 | --- | --- | --- |
@@ -205,7 +205,7 @@ Available queue commands:
 | `tofu-workflows queue matrix` | `<checkout> <deploy\|preview>` | Prints enrolled workspace targets as JSON, filtering to enabled targets for `deploy` and including disabled targets for `preview` |
 | `tofu-workflows queue affected` | `<checkout> <root> <base> <head>` | Prints `true` when commits between `base` and `head` change `<root>`, its `shared_inputs`, local OpenTofu modules, or referenced files |
 | `tofu-workflows queue submit` | `[<checkout> <base> <head>]` | Queues Terrakube commit jobs in first-parent merge order for affected enabled targets with a `workspace_id`, skipping commits that already have a matching job, and optionally posts post-merge apply comments when `--comment-pr` or `TERRAKUBE_COMMENT_PR=true` is set |
-| `tofu-workflows queue plan` | `[<checkout> <base> <head> <branch> <pr-number>]` | Cancels superseded active pull request plan jobs, runs plan-only jobs for affected enabled workspaces, and updates a sticky pull request comment |
+| `tofu-workflows queue plan` | `[<checkout> <base> <head> <branch> <pr-number>]` | Runs plan-only jobs for affected enabled workspaces and updates the plan comment |
 
 The queue action accepts only push events. It compares the event's before and after commits in first-parent order. The queue reuses active and successful jobs for the same workspace and commit.
 
