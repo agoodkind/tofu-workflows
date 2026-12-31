@@ -2700,3 +2700,110 @@ func TestPlanDestructiveGateRequiresAllowDestroyLabel(t *testing.T) {
 		},
 	)
 }
+
+func TestRenderPlanResultsMaintenanceBanner(t *testing.T) {
+	sha := "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+	cfg := planConfig{dashboardURL: testDashboardURL, organization: submitTestOrgID}
+	noticeOutput := "OpenTofu will perform the following actions:\n" +
+		"  ~ resource \"helm_release\" \"terrakube\" {}\n" +
+		"Plan: 0 to add, 1 to change, 0 to destroy.\n" +
+		"Maintenance required: helm_release.terrakube in terrakube-service. The update operation can affect Terrakube and its database.\n" +
+		"Run tofu-workflows maintenance begin from the operator machine.\n"
+
+	t.Run(
+		"shows banner above workspace table in report mode",
+		func(t *testing.T) {
+			jobs := []trackedJob{
+				{
+					workspaceName: "terrakube-service",
+					workspaceID:   submitTestAlphaWSID,
+					jobID:         "51",
+					status:        reconcile.StatusCompleted,
+					counts:        extractPlanCounts(reconcile.StatusCompleted, noticeOutput),
+					output:        noticeOutput,
+				},
+			}
+
+			pages, err := renderPlanResults(planCommentHeading, sha, cfg, jobs, false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			rendered := pages[0]
+			bannerIdx := strings.Index(
+				rendered,
+				"This pull request requires operator maintenance before merging.",
+			)
+			tableIdx := strings.Index(rendered, "<table>")
+			if bannerIdx < 0 || tableIdx < 0 || bannerIdx > tableIdx {
+				t.Fatalf("expected maintenance banner before workspace table:\n%s", rendered)
+			}
+
+			if !strings.Contains(rendered, "Affected workspaces: `terrakube-service`.") {
+				t.Fatalf("expected affected workspace in banner:\n%s", rendered)
+			}
+		},
+	)
+
+	t.Run(
+		"shows banner above workspace table in enforce mode when plan fails",
+		func(t *testing.T) {
+			jobs := []trackedJob{
+				{
+					workspaceName: "terrakube-service",
+					workspaceID:   submitTestAlphaWSID,
+					jobID:         "52",
+					status:        reconcile.StatusFailed,
+					output:        noticeOutput,
+				},
+			}
+
+			pages, err := renderPlanResults(planCommentHeading, sha, cfg, jobs, false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			rendered := pages[0]
+			bannerIdx := strings.Index(
+				rendered,
+				"This pull request requires operator maintenance before merging.",
+			)
+			tableIdx := strings.Index(rendered, "<table>")
+			if bannerIdx < 0 || tableIdx < 0 || bannerIdx > tableIdx {
+				t.Fatalf(
+					"expected maintenance banner before workspace table on failed plan:\n%s",
+					rendered,
+				)
+			}
+		},
+	)
+
+	t.Run(
+		"shows manual label banner when label triggers maintenance",
+		func(t *testing.T) {
+			manualCfg := cfg
+			manualCfg.manualMaintenanceLabel = "requires-maintenance"
+			jobs := []trackedJob{
+				{
+					workspaceName: "app-prod",
+					workspaceID:   submitTestAlphaWSID,
+					jobID:         "53",
+					status:        reconcile.StatusNoChanges,
+					output:        "No changes.",
+				},
+			}
+
+			pages, err := renderPlanResults(planCommentHeading, sha, manualCfg, jobs, false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !strings.Contains(
+				pages[0],
+				"This pull request has the `requires-maintenance` label.",
+			) {
+				t.Fatalf("expected manual maintenance label banner:\n%s", pages[0])
+			}
+		},
+	)
+}

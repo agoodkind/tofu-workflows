@@ -15,7 +15,9 @@ flowchart TD
     Valid -->|Yes| Loop["Check each resource change"]
     Loop --> DataNoop{"Data source or no-op?"}
     DataNoop -->|Yes| Skip1["Skip"]
-    DataNoop -->|No| Download{"In-place pveguest_download update?"}
+    DataNoop -->|No| Scoped{"Per-workspace entry for unprotected workspace in secrets-config or terrakube-workspaces?"}
+    Scoped -->|Yes| SkipScoped["Skip"]
+    Scoped -->|No| Download{"In-place pveguest_download update?"}
     Download -->|Yes| Skip2["Skip"]
     Download -->|No| IsVM{"Proxmox VM resource?"}
     IsVM -->|No| FlagRole["Flag with workspace role"]
@@ -50,13 +52,14 @@ Per-resource classification rules inside a protected workspace:
 | Planned change | Inspector decision | Reason |
 | --- | --- | --- |
 | Read-only data lookup or `no-op` resource | Skip | OpenTofu does not change live infrastructure. |
+| Per-workspace credential or workspace entry for an unprotected workspace inside `secrets-config` or `terrakube-workspaces` | Skip | Adding or updating an ordinary workspace cannot interrupt Terrakube or active runs. |
 | In-place update on `pveguest_download` | Skip | Routine file downloads on the guest do not stop the VM. |
 | In-place update on VM `129`, `130`, or `131` that changes only `tags` | Skip | Proxmox updates VM tags without restarting the guest. |
 | In-place update on VM `129`, `130`, or `131` that changes `memory` | Flag | Proxmox can restart that VM to apply the new memory size. |
 | Any other change to a Proxmox VM, or a VM ID missing from the guest map | Flag | The inspector requires an operator to verify VM power, placement, and networking. |
 | Any other create, update, replace, or delete inside a protected workspace | Flag | The change can interrupt the service that the workspace owns. |
 
-When the inspector flags at least one resource, it prints each affected resource, identifies the dependent service, and prints the operator maintenance steps. Its exit code depends on the configured mode.
+When the inspector flags at least one resource, it prints each affected resource, identifies the dependent service, and prints the operator maintenance steps. The pull request comment renderer also places a top-level maintenance banner above the workspace table whenever any workspace prints those notices. The inspector exit code depends on the configured mode.
 
 Mode behavior when the inspector flags a resource:
 
@@ -67,4 +70,4 @@ Mode behavior when the inspector flags a resource:
 
 ## Manual GitHub label check
 
-An operator can also add the `requires-maintenance` label to any pull request. During the GitHub plan job, `tofu-workflows` checks for that label, marks the PR comment heading as requiring operator maintenance, and fails the `Plan` status check until an operator removes the label. Removing that label does not disable the automatic check once the organization switches from `report` to `enforce`.
+An operator can also add the `requires-maintenance` label to any pull request. During the GitHub plan job, `tofu-workflows` checks for that label, places a maintenance banner above the workspace table, marks the PR comment heading, and fails the `Plan` status check until an operator removes the label. Removing that label does not disable the automatic check when the organization runs in `enforce` mode.
