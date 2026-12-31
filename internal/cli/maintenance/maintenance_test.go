@@ -55,6 +55,96 @@ func TestProtectedPlan(t *testing.T) {
 	}
 }
 
+func TestScopedWorkspaceEntries(t *testing.T) {
+	rules := []byte(
+		`{"workspaces":{"secrets-config":"workspace credentials","terrakube-service":"Terrakube and its database","terrakube-workspaces":"Terrakube scheduling"},"guests":{"131":"executors"}}`,
+	)
+
+	for _, tc := range []struct {
+		name, workspace, resourceType, address string
+		block                                  bool
+	}{
+		{
+			name:         "unprotected secrets role",
+			workspace:    "secrets-config",
+			resourceType: "vault_approle_auth_backend_role",
+			address:      `vault_approle_auth_backend_role.workspace["cloudflare-waf-silver-flare"]`,
+			block:        false,
+		},
+		{
+			name:         "protected secrets policy",
+			workspace:    "secrets-config",
+			resourceType: "vault_policy",
+			address:      `vault_policy.workspace["terrakube-service"]`,
+			block:        true,
+		},
+		{
+			name:         "shared secrets mount",
+			workspace:    "secrets-config",
+			resourceType: "vault_mount",
+			address:      "vault_mount.secret",
+			block:        true,
+		},
+		{
+			name:         "unprotected terrakube workspace",
+			workspace:    "terrakube-workspaces",
+			resourceType: "terrakube_workspace_vcs",
+			address:      `terrakube_workspace_vcs.workspace["cloudflare-waf-silver-flare"]`,
+			block:        false,
+		},
+		{
+			name:         "protected terrakube workspace variable",
+			workspace:    "terrakube-workspaces",
+			resourceType: "terrakube_workspace_variable",
+			address:      `terrakube_workspace_variable.vault_role_id["terrakube-service"]`,
+			block:        true,
+		},
+		{
+			name:         "shared organization variable",
+			workspace:    "terrakube-workspaces",
+			resourceType: "terrakube_organization_variable",
+			address:      `terrakube_organization_variable.ephemeral_executor["EPHEMERAL_MEMORY_LIMIT"]`,
+			block:        true,
+		},
+		{
+			name:         "malformed index fails closed",
+			workspace:    "terrakube-workspaces",
+			resourceType: "terrakube_workspace_vcs",
+			address:      "terrakube_workspace_vcs.workspace[0]",
+			block:        true,
+		},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				rawAddress, err := json.Marshal(tc.address)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				planJSON := `{"format_version":"1.2","resource_changes":[{"mode":"managed","type":"` + tc.resourceType + `","address":` + string(
+					rawAddress,
+				) + `,"change":{"actions":["create"]}}]}`
+
+				for _, enforce := range []bool{false, true} {
+					var out bytes.Buffer
+					inspectErr := inspect(
+						rules,
+						tc.workspace,
+						strings.NewReader(planJSON),
+						&out,
+						enforce,
+					)
+					if errors.Is(inspectErr, errUnsafe) != (tc.block && enforce) ||
+						strings.Contains(out.String(), "Maintenance required:") != tc.block {
+						t.Fatalf("inspection returned %v, %s", inspectErr, out.String())
+					}
+				}
+			},
+		)
+	}
+}
+
 func TestDrainAndResume(t *testing.T) {
 	for _, key := range []string{"OWNER", "CONTEXT", "CHANGE", "ORGANIZATION"} {
 		t.Setenv("TERRAKUBE_MAINTENANCE_"+key, key)

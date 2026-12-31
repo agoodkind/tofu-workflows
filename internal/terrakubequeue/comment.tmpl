@@ -15,6 +15,15 @@
 > Static `depends_on` ordering applies upstream workspaces before downstream workspaces, which can revoke permissions or infrastructure needed during downstream teardown. Split teardown into separate pull requests (destroy downstream first, then upstream): {{range $i, $pair := .}}{{if $i}}, {{end}}`{{$pair.Downstream}}` depends on `{{$pair.Upstream}}`{{end}}.
 
 {{end}}
+{{define "maintenanceWarning" -}}
+> ⚠️ **This pull request requires operator maintenance before merging.**{{"  "}}
+{{- if .Workspaces}}
+> Affected workspaces: {{range $i, $name := .Workspaces}}{{if $i}}, {{end}}`{{$name}}`{{end}}. Run `tofu-workflows maintenance begin` from the operator machine, wait for active runs to finish, apply the reviewed change outside Terrakube, and run `tofu-workflows maintenance verify` before `resume`.
+{{- else}}
+> This pull request has the `{{.Label}}` label. Complete operator maintenance and remove the label before merging.
+{{- end}} Read [maintenance.md](https://github.com/agoodkind/tofu-workflows/blob/main/docs/maintenance.md) for the full procedure.
+
+{{end}}
 
 {{define "partHeading"}}**Part {{.}}**
 {{end}}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"strconv"
 	"strings"
 )
 
@@ -77,6 +78,12 @@ func inspect(raw []byte, workspace string, input io.Reader, output io.Writer, en
 			continue
 		}
 
+		if target, ok := scopedWorkspaceTarget(workspace, item.Address); ok {
+			if _, targetProtected := rules.Workspaces[target]; !targetProtected {
+				continue
+			}
+		}
+
 		reason := item.risk(role, rules.Guests)
 		if reason == "" {
 			continue
@@ -98,6 +105,37 @@ func inspect(raw []byte, workspace string, input io.Reader, output io.Writer, en
 	}
 
 	return nil
+}
+
+func scopedWorkspaceTarget(workspace, address string) (string, bool) {
+	scopedPrefixes := map[string][]string{
+		"secrets-config": {
+			"vault_policy.workspace[",
+			"vault_approle_auth_backend_role.workspace[",
+			"vault_approle_auth_backend_role_secret_id.workspace[",
+			"vault_kv_secret_v2.workspace_approle[",
+		},
+		"terrakube-workspaces": {
+			"terrakube_workspace_vcs.workspace[",
+			"terrakube_workspace_variable.vault_addr[",
+			"terrakube_workspace_variable.vault_role_id[",
+			"terrakube_workspace_variable.vault_secret_id[",
+		},
+	}
+
+	for _, prefix := range scopedPrefixes[workspace] {
+		rest, ok := strings.CutPrefix(address, prefix)
+		if !ok || !strings.HasSuffix(rest, "]") {
+			continue
+		}
+
+		target, err := strconv.Unquote(strings.TrimSuffix(rest, "]"))
+		if err == nil && target != "" {
+			return target, true
+		}
+	}
+
+	return "", false
 }
 
 func (item resource) risk(role string, guests map[string]string) string {

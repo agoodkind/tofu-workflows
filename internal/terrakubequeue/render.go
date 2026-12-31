@@ -417,6 +417,40 @@ func coupledDestroyWarning(pairs []coupledDestroyPair) (string, error) {
 	return renderTemplate("coupledWarning", dependencies)
 }
 
+func hasMaintenanceNotice(output string) bool {
+	for line := range strings.SplitSeq(output, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "Maintenance required:") {
+			return true
+		}
+	}
+
+	return false
+}
+
+func maintenanceWorkspaces(jobs []trackedJob) []string {
+	var names []string
+
+	for _, job := range jobs {
+		if hasMaintenanceNotice(job.output) {
+			names = append(names, job.workspaceName)
+		}
+	}
+
+	return names
+}
+
+func maintenanceBanner(jobs []trackedJob, manualLabel string) (string, error) {
+	workspaces := maintenanceWorkspaces(jobs)
+	if len(workspaces) == 0 && manualLabel == "" {
+		return "", nil
+	}
+
+	return renderTemplate(
+		"maintenanceWarning",
+		maintenanceWarning{Workspaces: workspaces, Label: manualLabel},
+	)
+}
+
 func renderPlanResults(
 	heading string,
 	headSHA string,
@@ -431,6 +465,13 @@ func renderPlanResults(
 	}
 
 	first := planCommentMarker + "\n" + header + stackNotice(cfg.baseBranch)
+	maintenanceNotice, err := maintenanceBanner(jobs, cfg.manualMaintenanceLabel)
+	if err != nil {
+		return nil, err
+	}
+
+	first += maintenanceNotice
+
 	if len(coupledPairs) > 0 {
 		warning, err := coupledDestroyWarning(coupledPairs)
 		if err != nil {

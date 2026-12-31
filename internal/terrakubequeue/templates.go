@@ -35,13 +35,19 @@ type dependencyWarning struct {
 	Downstream, Upstream string
 }
 
+type maintenanceWarning struct {
+	Workspaces []string
+	Label      string
+}
+
 type continuationLink struct {
 	Number int
 	ID     int64
 }
 
 type templateInput interface {
-	string | int | headingData | destroyWarning | []dependencyWarning | continuationLink | rowData | detailsHeader
+	string | int | headingData | destroyWarning | []dependencyWarning |
+		maintenanceWarning | continuationLink | rowData | detailsHeader
 }
 
 func renderTemplate[T templateInput](name string, data T) (string, error) {

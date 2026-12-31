@@ -49,14 +49,15 @@ type PlanRequest struct {
 }
 
 type planConfig struct {
-	baseURL         string
-	organization    string
-	planTemplate    string
-	defaultTemplate string
-	dashboardURL    string
-	expectedOrigin  string
-	baseBranch      string
-	compactComments bool
+	baseURL                string
+	organization           string
+	planTemplate           string
+	defaultTemplate        string
+	dashboardURL           string
+	expectedOrigin         string
+	baseBranch             string
+	compactComments        bool
+	manualMaintenanceLabel string
 }
 
 // Plan runs Terrakube plan-only jobs for enrolled workspaces changed on a pull
@@ -606,6 +607,10 @@ func (service Service) publishAndFinishPRPlans(
 	heading, gates, result, err := service.evaluatePlanOutcome(ctx, comment, headTargets, jobs)
 	if err != nil {
 		return err
+	}
+
+	if gates.maintenanceRequired {
+		cfg.manualMaintenanceLabel = service.deps.Environment("TERRAKUBE_MAINTENANCE_LABEL")
 	}
 
 	if err := checks.finish(ctx, jobs, gates); err != nil {
