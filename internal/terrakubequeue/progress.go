@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -13,11 +14,18 @@ const (
 	planCommentIDEnv  = "TERRAKUBE_PLAN_COMMENT_ID"
 	planCommentNewEnv = "TERRAKUBE_PLAN_COMMENT_NEW"
 	planOwnerEnv      = "TERRAKUBE_PLAN_OWNER"
+	planRunURLEnv     = "TERRAKUBE_PLAN_RUN_URL"
+	planOIDCTokenEnv  = "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+	maxPlanErrorBytes = 6000
 )
 
 var (
 	errPlanComment    = errors.New("invalid preparation comment ID or run marker")
 	errPlanSuperseded = errors.New("another run owns the plan comment")
+	credentialLine    = regexp.MustCompile(
+		`(?i)authorization\s*[:=]|bearer\s|(?:password|secret|token|api[_-]?key|cookie)["']?\s*[:=]|` +
+			`://\S+@|https?://\S+\?|gh[pousr]_|github_pat_|eyJ[\w-]+\.[\w-]+\.|-----BEGIN .*PRIVATE KEY`,
+	)
 )
 
 type planComment struct {
@@ -25,6 +33,7 @@ type planComment struct {
 	prNumber int
 	id       int64
 	owner    string
+	body     string
 	previous bool
 	series   commentSeries
 }
@@ -84,7 +93,89 @@ func (comment *planComment) checkOwner(ctx context.Context) error {
 		return errPlanSuperseded
 	}
 
+	comment.body = current.GetBody()
+
 	return nil
+}
+
+func (service Service) reportPlanError(
+	ctx context.Context,
+	request PlanRequest,
+	cause error,
+) error {
+	repository, err := service.resolveRepository()
+	if err != nil {
+		return err
+	}
+
+	env := service.deps.Environment
+	client, err := newGitHubClient(env, repository, service.deps.HTTPClient)
+	if err != nil {
+		return err
+	}
+
+	comment, err := service.findPlanComment(ctx, client, request.PRNumber)
+	if err != nil {
+		return err
+	}
+
+	message := fmt.Sprintf("Error: plan PR #%d at %s: %v", request.PRNumber, request.Head, cause)
+	body, err := renderTemplate(
+		"interruptedPlan",
+		planFailure{
+			Marker:  planCommentMarker,
+			Heading: headingData{planCommentHeading, shortCommitSHA(request.Head)},
+			Message: planErrorLog(message, env),
+			Run:     env(planRunURLEnv),
+		},
+	)
+	if err != nil {
+		return err
+	}
+
+	// Keep workspace results below the heading when polling stops early.
+	_, progress, _ := strings.Cut(comment.body, "\n\n")
+	if !strings.HasPrefix(progress, "⏳") {
+		body += "\n" + progress
+	}
+
+	_, err = client.upsertStickyComment(ctx, request.PRNumber, comment.id, body)
+
+	return err
+}
+
+type planFailure struct {
+	Marker       string
+	Heading      headingData
+	Message, Run string
+}
+
+func planErrorLog(message string, env func(string) string) string {
+	for _, key := range []string{githubAuthEnv, ghAuthEnv, planOIDCTokenEnv} {
+		if value := env(key); value != "" {
+			message = strings.ReplaceAll(message, value, "[redacted]")
+		}
+	}
+
+	var log strings.Builder
+
+	for line := range strings.SplitSeq(message, "\n") {
+		if credentialLine.MatchString(line) {
+			log.WriteString("    [redacted]\n")
+
+			break
+		}
+
+		log.WriteString("    " + line + "\n")
+	}
+
+	output := log.String()
+	if len(output) > maxPlanErrorBytes {
+		return "    [Earlier output omitted.]\n    " +
+			strings.ToValidUTF8(output[len(output)-maxPlanErrorBytes:], "")
+	}
+
+	return output
 }
 
 func (comment *planComment) publish(ctx context.Context, pages []string) error {

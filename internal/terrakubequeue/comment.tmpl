@@ -2,6 +2,12 @@
 
 {{end}}
 {{define "failedPlan"}} [❌ Plan failed]({{.}}){{end}}
+{{define "interruptedPlan"}}{{.Marker}}
+{{template "heading" .Heading}}❌ The plan workflow failed.
+
+{{.Message}}
+[View workflow run]({{.Run}})
+{{end}}
 {{define "emptyPlan"}}{{template "heading" .}}Commit `{{.Commit}}` affects zero enrolled workspaces.
 {{end}}
 
