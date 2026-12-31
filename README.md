@@ -230,3 +230,7 @@ The command authenticates GitHub API requests using `GITHUB_TOKEN` or `GH_TOKEN`
 The [Terrakube executor image definition](Dockerfile.terrakube) extends `azbuilder/executor:2.34.3` with `tofu`, `gh`, and `op` and publishes to `ghcr.io/agoodkind/tofu-workflows-terrakube-executor`.
 
 The executor uses its internal API client URL for OpenTofu HTTP state reads and writes. These requests use the existing workspace token. Operators can open state history links with the public API URL. The image build checks both paths against the packaged Terrakube classes.
+
+## Maintenance checks
+
+Read [How Terrakube maintenance checks work](docs/maintenance.md) for the automatic plan inspection rules and the manual GitHub label check.
