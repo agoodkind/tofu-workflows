@@ -6,7 +6,7 @@ RUN tar -xzf "/tmp/gh-${TARGETARCH}.tar.gz" -C /tmp --strip-components=2 --wildc
 
 FROM docker.io/1password/op:2.43.0@sha256:8e751969bdf5aa4e809486b1c49f5aff7ef342e0e4eabe7abbfc233c22543524 AS onepassword
 
-FROM docker.io/azbuilder/executor:2.34.3@sha256:815bade5764fad24a293157516ad87f5fb611d129020b6facfdca42c75be82ff AS executor
+FROM docker.io/azbuilder/executor:2.35.0-beta.7@sha256:d17420e6c0cd4f1f1a3dfa305412f46d81cf07b97b15d50d6c408015d560a124 AS executor
 
 FROM --platform=$BUILDPLATFORM docker.io/library/eclipse-temurin:27-jdk@sha256:aa7488aba88894cbf34bd8f278353741e7382aaa8e53599a21b74dde45bf5351 AS state-path
 WORKDIR /build
