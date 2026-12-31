@@ -29,7 +29,6 @@ const (
 	jobAPIPath               = "/job"
 	jobByIDPathFormat        = jobAPIPath + "/%s"
 	workspaceAPIPath         = "/workspace/"
-	tfeDiscardRunPathFormat  = "/remote/tfe/v2/runs/run-%s/actions/discard"
 	jobFilterParameter       = "filter[job]"
 	jobFilterFormat          = "workspace.id==%s;comments==%s;templateReference==%s"
 	workspaceJobFilterFormat = "workspace.id==%s;templateReference==%s"
@@ -537,58 +536,6 @@ func (client apiClient) readStepOutput(
 	}
 
 	return string(data), nil
-}
-
-func (client apiClient) discardRun(ctx context.Context, jobID string) error {
-	if !validJobID(jobID) {
-		return errUnexpectedJob
-	}
-
-	endpoint, err := apiOriginEndpoint(client.BaseURL, fmt.Sprintf(tfeDiscardRunPathFormat, jobID))
-	if err != nil {
-		return err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
-	if err != nil {
-		slog.ErrorContext(ctx, "prepare run discard request", "job", jobID, "err", err)
-
-		return fmt.Errorf("prepare run discard request: %w", err)
-	}
-
-	if err := client.authorize(ctx, req); err != nil {
-		return err
-	}
-
-	res, err := client.Client.Do(req)
-	if err != nil {
-		slog.ErrorContext(ctx, "send run discard request", "job", jobID, "err", err)
-
-		return fmt.Errorf("send run discard request: %w", err)
-	}
-	defer res.Body.Close()
-
-	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
-		slog.ErrorContext(
-			ctx,
-			"Terrakube discard run returned error status",
-			"job",
-			jobID,
-			"status",
-			res.Status,
-			"err",
-			reconcile.ErrQueue,
-		)
-
-		return fmt.Errorf(
-			"%w: Terrakube discard run %s returned %s",
-			reconcile.ErrQueue,
-			jobID,
-			res.Status,
-		)
-	}
-
-	return nil
 }
 
 func (client apiClient) submitRecord(

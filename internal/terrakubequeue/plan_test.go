@@ -652,28 +652,20 @@ func TestPlanZeroAffectedWithoutExistingCommentMakesNoTerrakubeOrPostCalls(t *te
 	}
 }
 
-func TestPlanReportsDeniedDiscard(t *testing.T) {
+func TestPlanReportsDeniedJobLookup(t *testing.T) {
 	fixture := createSubmitFixture(t)
 	head := commitOnBranch(
 		t,
 		fixture,
 		testPRFeatureBranch,
 		true,
-		map[string]string{submitTestUnrelatedFile: "reverted edits"},
-		"Revert changes",
+		map[string]string{submitTestAlphaRootHCL: `locals { tag = "updated" }`},
+		"Update alpha",
 	)
 	queue := newMockTerrakubeHTTP(testPlanOIDCToken)
-	queue.addJob(&mockTerrakubeJob{
-		id:          "3874",
-		workspaceID: submitTestAlphaWSID,
-		comments:    "pr-42",
-		templateID:  testPlanTemplateID,
-		commitID:    fixture.alphaEdit,
-		statuses:    []reconcile.Status{reconcile.StatusRunning},
-	})
 	server := httptest.NewTLSServer(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.URL.Path, "/actions/discard") {
+			if strings.HasSuffix(r.URL.Path, jobAPIPath) {
 				w.WriteHeader(http.StatusForbidden)
 
 				return
@@ -715,8 +707,8 @@ func TestPlanReportsDeniedDiscard(t *testing.T) {
 			PRNumber: testPRNumber,
 		},
 	)
-	if err == nil || !strings.Contains(err.Error(), "discard run 3874 returned 403 Forbidden") {
-		t.Fatalf("expected discard failure, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "GET job request returned 403 Forbidden") {
+		t.Fatalf("expected lookup failure, got %v", err)
 	}
 
 	body := mock.comments[0].Body
@@ -809,7 +801,6 @@ func TestPreparedPlanWithoutChanges(t *testing.T) {
 		githubAPIURLEnv:     server.URL,
 		planOwnerEnv:        owner,
 		planCommentIDEnv:    "101",
-		planCommentNewEnv:   "true",
 	}
 	service := NewService(Dependencies{
 		Environment: func(key string) string { return env[key] },
@@ -864,7 +855,7 @@ func TestSupersededPlanCannotReplaceNewerProgress(t *testing.T) {
 	}
 }
 
-func TestPlanZeroAffectedWithPriorCommentCancelsSupersededAndUpdatesComment(t *testing.T) {
+func TestPlanZeroAffectedUpdatesPriorCommentWithoutTerrakube(t *testing.T) {
 	fixture := createSubmitFixture(t)
 	prHead := commitOnBranch(
 		t,
@@ -876,34 +867,6 @@ func TestPlanZeroAffectedWithPriorCommentCancelsSupersededAndUpdatesComment(t *t
 	)
 
 	tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
-	// Superseded active job on alpha for this PR -> must be cancelled.
-	tkMock.addJob(&mockTerrakubeJob{
-		id:          "101",
-		workspaceID: submitTestAlphaWSID,
-		comments:    "pr-42",
-		templateID:  testPlanTemplateID,
-		commitID:    fixture.alphaEdit,
-		statuses:    []reconcile.Status{reconcile.StatusRunning},
-	})
-	// Active job for another PR -> must NOT be cancelled.
-	tkMock.addJob(&mockTerrakubeJob{
-		id:          "102",
-		workspaceID: submitTestAlphaWSID,
-		comments:    "pr-99",
-		templateID:  testPlanTemplateID,
-		commitID:    fixture.alphaEdit,
-		statuses:    []reconcile.Status{reconcile.StatusRunning},
-	})
-	// Active main apply job -> must NOT be cancelled.
-	tkMock.addJob(&mockTerrakubeJob{
-		id:          "103",
-		workspaceID: submitTestAlphaWSID,
-		comments:    jobCommentPrefix + fixture.alphaEdit,
-		templateID:  submitTestTemplateID,
-		commitID:    fixture.alphaEdit,
-		statuses:    []reconcile.Status{reconcile.StatusRunning},
-	})
-
 	tkServer := httptest.NewTLSServer(tkMock)
 	defer tkServer.Close()
 
@@ -951,12 +914,8 @@ func TestPlanZeroAffectedWithPriorCommentCancelsSupersededAndUpdatesComment(t *t
 		t.Fatalf("plan reverted PR: %v", err)
 	}
 
-	if !slices.Equal(tkMock.discarded, []string{"101"}) {
-		t.Fatalf("discarded jobs = %v, want [101]", tkMock.discarded)
-	}
-
-	if len(tkMock.submitted) != 0 {
-		t.Fatalf("expected zero submitted jobs, got %d", len(tkMock.submitted))
+	if tkMock.requestCount != 0 {
+		t.Fatalf("expected zero Terrakube requests, got %d", tkMock.requestCount)
 	}
 
 	if ghMock.patchCount != 1 || ghMock.postCount != 0 {
@@ -975,7 +934,7 @@ func TestPlanZeroAffectedWithPriorCommentCancelsSupersededAndUpdatesComment(t *t
 	}
 }
 
-func TestPlanCancelsSupersededReusesMatchingUsesMergeBaseAndRendersCleanDiff(t *testing.T) {
+func TestPlanLeavesOlderRunActiveAndReportsOnlyCurrentCommit(t *testing.T) {
 	fixture := createSubmitFixture(t)
 	// Branch PR off fixture.betaEdit, edit ONLY alpha.
 	if err := fixture.worktree.Checkout(&git.CheckoutOptions{
@@ -1010,14 +969,14 @@ func TestPlanCancelsSupersededReusesMatchingUsesMergeBaseAndRendersCleanDiff(t *
 	}
 
 	tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
-	// Superseded active job on beta from an earlier PR commit -> must be cancelled.
+	// An older commit still has a running plan for the affected workspace.
 	tkMock.addJob(&mockTerrakubeJob{
 		id:          "201",
-		workspaceID: submitTestBetaWSID,
+		workspaceID: submitTestAlphaWSID,
 		comments:    "pr-42",
 		templateID:  testPlanTemplateID,
 		commitID:    fixture.betaEdit,
-		statuses:    []reconcile.Status{reconcile.StatusQueue},
+		statuses:    []reconcile.Status{reconcile.StatusRunning},
 	})
 	// Cancelled job for current headSHA on alpha -> must NOT be reused, fresh job submitted.
 	tkMock.addJob(&mockTerrakubeJob{
@@ -1093,8 +1052,8 @@ func TestPlanCancelsSupersededReusesMatchingUsesMergeBaseAndRendersCleanDiff(t *
 		t.Fatalf("plan PR: %v", err)
 	}
 
-	if !slices.Equal(tkMock.discarded, []string{"201"}) {
-		t.Fatalf("discarded = %v, want [201]", tkMock.discarded)
+	if len(tkMock.discarded) != 0 {
+		t.Fatalf("unexpected discard requests: %v", tkMock.discarded)
 	}
 
 	if len(tkMock.submitted) != 1 {
@@ -2115,7 +2074,6 @@ func TestPlanStreamsIncrementalLogsAndWritesStepSummary(t *testing.T) {
 		dashboardURLEnv:      testDashboardURL,
 		githubStepSummaryEnv: summaryFile,
 		planCommentIDEnv:     "101",
-		planCommentNewEnv:    "true",
 		planOwnerEnv:         owner,
 	}
 
@@ -2583,8 +2541,8 @@ func TestPlanSkipsRetiredWorkspaceRemovedFromHeadEnrollments(t *testing.T) {
 		t.Fatalf("plan PR retiring beta: %v", err)
 	}
 
-	if !slices.Equal(tkMock.discarded, []string{"501"}) {
-		t.Fatalf("discarded = %v, want [501]", tkMock.discarded)
+	if len(tkMock.discarded) != 0 {
+		t.Fatalf("unexpected discard requests: %v", tkMock.discarded)
 	}
 
 	if len(tkMock.submitted) != 1 {
