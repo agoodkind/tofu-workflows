@@ -55,6 +55,7 @@ async function updateComment(mode, pull, env, api) {
 
 async function main(mode, env) {
   const { pull_request: pull } = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
+  if (pull.head?.repo?.full_name && pull.head.repo.full_name !== env.GITHUB_REPOSITORY) return;
   const result = await updateComment(mode, pull, env, async (path, method = 'GET', payload) => {
     const response = await fetch(`${env.GITHUB_API_URL}/repos/${env.GITHUB_REPOSITORY}/${path}`, {
       method,

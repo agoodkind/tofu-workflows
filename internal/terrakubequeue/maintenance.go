@@ -11,9 +11,13 @@ import (
 )
 
 const (
-	reviewedPlanEnv  = "TERRAKUBE_REVIEWED_PLAN_TEMPLATE_ID"
-	reviewedApplyEnv = "TERRAKUBE_REVIEWED_APPLY_TEMPLATE_ID"
-	reviewedLabel    = "false-positive-enforce"
+	reviewedPlanEnv        = "TERRAKUBE_REVIEWED_PLAN_TEMPLATE_ID"
+	reviewedApplyEnv       = "TERRAKUBE_REVIEWED_APPLY_TEMPLATE_ID"
+	reviewedLabel          = "false-positive-enforce"
+	manualMaintenanceLabel = "requires-maintenance"
+	githubActorEnv         = "GITHUB_ACTOR"
+	labeledEventAction     = "labeled"
+	firstRunAttemptText    = "1"
 )
 
 type maintenanceApproval struct {
@@ -144,6 +148,74 @@ func (client apiClient) reviewedWorkspace(ctx context.Context, cfg submitConfig)
 
 	return found &&
 		(job.Status == reconcile.StatusCompleted || job.Status == reconcile.StatusNoChanges), nil
+}
+
+func (service Service) applyReviewedPlanTemplate(
+	ctx context.Context,
+	github githubClient,
+	request PlanRequest,
+	cfg *planConfig,
+) error {
+	template := strings.TrimSpace(service.deps.Environment(reviewedPlanEnv))
+	if template == "" {
+		return nil
+	}
+
+	approved, err := service.reviewedPlanApproved(ctx, github, request)
+	if err != nil || !approved {
+		return err
+	}
+
+	if !isCanonicalUUID(template) {
+		return errMissingAPISettings
+	}
+
+	cfg.planTemplate = template
+	cfg.reviewed = true
+
+	return nil
+}
+
+func (service Service) reviewedPlanApproved(
+	ctx context.Context,
+	github githubClient,
+	request PlanRequest,
+) (bool, error) {
+	if !strings.EqualFold(request.Action, labeledEventAction) ||
+		!strings.EqualFold(request.Label, reviewedLabel) {
+		return false, nil
+	}
+
+	actor := strings.TrimSpace(service.deps.Environment(githubActorEnv))
+	if !strings.EqualFold(actor, github.owner) {
+		return false, nil
+	}
+
+	attempt := strings.TrimSpace(service.deps.Environment(githubRunAttemptEnv))
+	if attempt != "" && attempt != firstRunAttemptText {
+		return false, nil
+	}
+
+	approved, err := github.hasLabel(ctx, request.PRNumber, reviewedLabel)
+	if err != nil || !approved {
+		return false, err
+	}
+
+	blocked, err := github.hasLabel(ctx, request.PRNumber, manualMaintenanceLabel)
+	if err != nil || blocked {
+		return false, err
+	}
+
+	if extraLabel := strings.TrimSpace(
+		service.deps.Environment("TERRAKUBE_MAINTENANCE_LABEL"),
+	); extraLabel != "" && !strings.EqualFold(extraLabel, manualMaintenanceLabel) {
+		blocked, err = github.hasLabel(ctx, request.PRNumber, extraLabel)
+		if err != nil || blocked {
+			return false, err
+		}
+	}
+
+	return true, nil
 }
 
 func (client apiClient) submitWithReview(

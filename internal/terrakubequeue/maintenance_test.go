@@ -3,6 +3,7 @@ package terrakubequeue
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -100,5 +101,147 @@ func TestReviewedMaintenanceApply(t *testing.T) {
 				}
 			},
 		)
+	}
+}
+
+func TestReviewedPlanApprovedChecksEventActorAttemptAndLabels(t *testing.T) {
+	cases := []struct {
+		name    string
+		action  string
+		label   string
+		actor   string
+		attempt string
+		labels  []string
+		want    bool
+	}{
+		{
+			name:    "owner labeled false-positive-enforce on first attempt",
+			action:  labeledEventAction,
+			label:   reviewedLabel,
+			actor:   "example",
+			attempt: "1",
+			labels:  []string{reviewedLabel},
+			want:    true,
+		},
+		{
+			name:    "synchronize event requires fresh label approval",
+			action:  "synchronize",
+			label:   "",
+			actor:   "example",
+			attempt: "1",
+			labels:  []string{reviewedLabel},
+			want:    false,
+		},
+		{
+			name:    "other actor cannot approve false positive",
+			action:  labeledEventAction,
+			label:   reviewedLabel,
+			actor:   "other",
+			attempt: "1",
+			labels:  []string{reviewedLabel},
+			want:    false,
+		},
+		{
+			name:    "rerun attempt cannot reuse false positive approval",
+			action:  labeledEventAction,
+			label:   reviewedLabel,
+			actor:   "example",
+			attempt: "2",
+			labels:  []string{reviewedLabel},
+			want:    false,
+		},
+		{
+			name:    "requires-maintenance label blocks false positive approval",
+			action:  labeledEventAction,
+			label:   reviewedLabel,
+			actor:   "example",
+			attempt: "1",
+			labels:  []string{reviewedLabel, manualMaintenanceLabel},
+			want:    false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				ghMock := newMockGitHubHTTP()
+				ghMock.labels = tc.labels
+				ghServer := httptest.NewServer(ghMock)
+				defer ghServer.Close()
+
+				env := map[string]string{
+					githubRepositoryEnv: submitTestRepoName,
+					githubAuthEnv:       testGitHubToken,
+					githubAPIURLEnv:     ghServer.URL,
+					githubActorEnv:      tc.actor,
+					githubRunAttemptEnv: tc.attempt,
+				}
+				service := NewService(Dependencies{
+					Environment: func(key string) string { return env[key] },
+					HTTPClient:  ghServer.Client(),
+				})
+				ghClient, err := newGitHubClient(
+					service.deps.Environment,
+					submitTestRepoName,
+					ghServer.Client(),
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				got, err := service.reviewedPlanApproved(
+					t.Context(),
+					ghClient,
+					PlanRequest{
+						PRNumber: testPRNumber,
+						Action:   tc.action,
+						Label:    tc.label,
+					},
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if got != tc.want {
+					t.Fatalf("reviewedPlanApproved() = %t, want %t", got, tc.want)
+				}
+			},
+		)
+	}
+}
+
+func TestPlanSkipsForkPullRequest(t *testing.T) {
+	fixture := createSubmitFixture(t)
+	prHead := commitOnBranch(
+		t,
+		fixture,
+		testPRFeatureBranch,
+		true,
+		map[string]string{submitTestAlphaRootHCL: `locals { tag = "fork-pr" }`},
+		"Fork PR edit",
+	)
+
+	env := map[string]string{
+		githubRepositoryEnv: submitTestRepoName,
+		githubAuthEnv:       testGitHubToken,
+	}
+	service := NewService(Dependencies{
+		Environment: func(key string) string { return env[key] },
+	})
+
+	err := service.Plan(
+		t.Context(),
+		PlanRequest{
+			Checkout:       fixture.local,
+			Base:           fixture.alphaEdit,
+			Head:           prHead,
+			Branch:         testPRFeatureBranch,
+			PRNumber:       testPRNumber,
+			HeadRepository: "fork-owner/configuration",
+		},
+	)
+	if err != nil {
+		t.Fatalf("expected fork PR to skip cleanly, got %v", err)
 	}
 }

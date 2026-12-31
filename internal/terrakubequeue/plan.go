@@ -41,11 +41,14 @@ var (
 // PlanRequest specifies the checkout and pull request metadata needed to run
 // Terrakube plan-only jobs and update the sticky plan comment.
 type PlanRequest struct {
-	Checkout string
-	Base     string
-	Head     string
-	Branch   string
-	PRNumber int
+	Checkout       string
+	Base           string
+	Head           string
+	Branch         string
+	PRNumber       int
+	Action         string
+	Label          string
+	HeadRepository string
 }
 
 type planConfig struct {
@@ -101,6 +104,19 @@ func (service Service) Plan(ctx context.Context, request PlanRequest) error {
 		return err
 	}
 
+	if request.HeadRepository != "" && !strings.EqualFold(request.HeadRepository, repository) {
+		slog.InfoContext(
+			ctx,
+			"skip pull request plan for fork",
+			"pr",
+			request.PRNumber,
+			"head_repository",
+			request.HeadRepository,
+		)
+
+		return nil
+	}
+
 	github, err := newGitHubClient(service.deps.Environment, repository, service.deps.HTTPClient)
 	if err != nil {
 		return err
@@ -128,16 +144,8 @@ func (service Service) Plan(ctx context.Context, request PlanRequest) error {
 		return err
 	}
 
-	if template := service.deps.Environment(reviewedPlanEnv); template != "" {
-		approved, labelErr := github.hasLabel(ctx, request.PRNumber, reviewedLabel)
-		if labelErr != nil {
-			return labelErr
-		}
-
-		if approved {
-			cfg.planTemplate = template
-			cfg.reviewed = true
-		}
+	if err := service.applyReviewedPlanTemplate(ctx, github, request, &cfg); err != nil {
+		return err
 	}
 
 	if err := service.verifyPlanTargets(ctx, cfg, affected); err != nil {

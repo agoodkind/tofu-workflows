@@ -2642,6 +2642,7 @@ func TestPlanDestructiveGateRequiresAllowDestroyLabel(t *testing.T) {
 		env := map[string]string{
 			reviewedPlanEnv:     submitTestDisabledWSID,
 			githubRepositoryEnv: submitTestRepoName,
+			githubActorEnv:      "example",
 			githubAuthEnv:       testGitHubToken,
 			githubAPIURLEnv:     ghServer.URL,
 			apiURLEnv:           tkServer.URL + "/api/v1",
@@ -2667,6 +2668,8 @@ func TestPlanDestructiveGateRequiresAllowDestroyLabel(t *testing.T) {
 				Head:     prHead,
 				Branch:   testPRFeatureBranch,
 				PRNumber: testPRNumber,
+				Action:   labeledEventAction,
+				Label:    reviewedLabel,
 			},
 		)
 

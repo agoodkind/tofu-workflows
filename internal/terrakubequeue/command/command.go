@@ -87,6 +87,10 @@ var (
 )
 
 type githubEventPayload struct {
+	Action string `json:"action"`
+	Label  struct {
+		Name string `json:"name"`
+	} `json:"label"`
 	Before string `json:"before"`
 	After  string `json:"after"`
 	Inputs struct {
@@ -99,8 +103,11 @@ type githubEventPayload struct {
 			SHA string `json:"sha"`
 		} `json:"base"`
 		Head struct {
-			SHA string `json:"sha"`
-			Ref string `json:"ref"`
+			SHA  string `json:"sha"`
+			Ref  string `json:"ref"`
+			Repo struct {
+				FullName string `json:"full_name"`
+			} `json:"repo"`
 		} `json:"head"`
 	} `json:"pull_request"`
 }
@@ -499,10 +506,13 @@ func resolvePullRequestEvent(
 	}
 
 	return terrakubequeue.PlanRequest{
-		Base:     base,
-		Head:     head,
-		Branch:   branch,
-		PRNumber: pullRequest.Number,
+		Base:           base,
+		Head:           head,
+		Branch:         branch,
+		PRNumber:       pullRequest.Number,
+		Action:         strings.TrimSpace(payload.Action),
+		Label:          strings.TrimSpace(payload.Label.Name),
+		HeadRepository: strings.TrimSpace(pullRequest.Head.Repo.FullName),
 	}, nil
 }
 

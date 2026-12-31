@@ -78,4 +78,4 @@ After reviewing every affected workspace, the repository owner can add `false-po
 
 Remove the label to restore enforcement. After a push, remove and reapply the label only after reviewing the new plan. Apply checks the exact merge, the owner's label event before merge, and a successful report plan for each workspace at the final pull request commit. The exception covers all changes in each qualifying workspace, including drift that Terrakube detects during apply.
 
-To enable this option, configure separate report templates for preview and apply. Set `TERRAKUBE_REVIEWED_PLAN_TEMPLATE_ID` only on the owner's label event during preview. Supply both that ID and `TERRAKUBE_REVIEWED_APPLY_TEMPLATE_ID` to the apply queue. Keep the workspace default template in enforce mode.
+To enable this option, configure separate report templates for preview and apply. Pass `TERRAKUBE_REVIEWED_PLAN_TEMPLATE_ID` to the preview workflow, and pass both `TERRAKUBE_REVIEWED_PLAN_TEMPLATE_ID` and `TERRAKUBE_REVIEWED_APPLY_TEMPLATE_ID` to the apply queue. Keep the workspace default template in enforce mode.
