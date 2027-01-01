@@ -92,6 +92,7 @@ type trackedJob struct {
 	workspaceName string
 	workspaceID   string
 	jobID         string
+	checkID       int64
 	checkURL      string
 	status        reconcile.Status
 	counts        resourceCounts
@@ -525,6 +526,7 @@ func renderJobComment(
 
 type workspaceRun struct {
 	Name, JobID, URL, CheckURL string
+	CheckID                    int64
 }
 
 func (job trackedJob) run(dashboardURL, orgID string) workspaceRun {
@@ -533,18 +535,27 @@ func (job trackedJob) run(dashboardURL, orgID string) workspaceRun {
 		JobID:    job.jobID,
 		URL:      formatRunURL(dashboardURL, orgID, job.workspaceID, job.jobID),
 		CheckURL: job.checkURL,
+		CheckID:  job.checkID,
 	}
 }
 
 type rowData struct {
 	workspaceRun
 
+	ShowChecks                     bool
 	Status                         string
 	Imported, Add, Change, Destroy int
 }
 
-func workspaceRow(job trackedJob, kind runKind, dashboardURL, orgID string) (string, error) {
+func workspaceRow(
+	job trackedJob,
+	kind runKind,
+	dashboardURL string,
+	orgID string,
+	showChecks bool,
+) (string, error) {
 	var row rowData
+	row.ShowChecks = showChecks
 	row.workspaceRun = job.run(dashboardURL, orgID)
 	switch {
 	case job.supersededBy != "":

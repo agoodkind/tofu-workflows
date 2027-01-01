@@ -9,6 +9,40 @@ import (
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 )
 
+func TestProgressTableRepeatsRunColumns(t *testing.T) {
+	jobs := make([]trackedJob, 1000)
+	for i := range jobs {
+		jobs[i] = trackedJob{
+			workspaceName: fmt.Sprintf("workspace-%d", i),
+			status:        reconcile.StatusPending,
+		}
+	}
+
+	jobs[len(jobs)-1].checkID = 164368909106
+	pages, err := renderCommentsWithDetails("", "", runKindPlan, "", "", jobs, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(pages) < 2 {
+		t.Fatal("expected multiple progress comments")
+	}
+
+	for _, page := range pages {
+		if !strings.Contains(page, "<th>GitHub Check</th><th>Terrakube Run</th>") ||
+			!strings.Contains(page, `<td valign="top">-</td><td valign="top">-</td>`) {
+			t.Fatalf("unexpected progress table: %.500s", page)
+		}
+	}
+
+	if !strings.Contains(
+		pages[len(pages)-1],
+		`<td valign="top">164368909106</td><td valign="top">-</td>`,
+	) {
+		t.Fatal("expected a plain check ID and a missing Terrakube run")
+	}
+}
+
 func changedWorkspace(name, actions string) trackedJob {
 	return trackedJob{
 		workspaceName: name,

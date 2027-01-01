@@ -1083,7 +1083,7 @@ func TestPlanLeavesOlderRunActiveAndReportsOnlyCurrentCommit(t *testing.T) {
 	for _, want := range []string{
 		planCommentMarker,
 		"### 🔍 Terrakube Plan (PR) (`" + prHead[:7] + "`)",
-		"<tr><th>Workspace</th><th>Changes</th><th>Run</th></tr>",
+		"<tr><th>Workspace</th><th>Changes</th><th>Terrakube Run</th></tr>",
 		"</table>\n\n<details><summary><code>alpha</code></summary>\n\n<a href=\"",
 		`</td><td valign="top">🟢 +1</td>`,
 		testDashboardURL + "/organizations/" + submitTestOrgID + "/workspaces/" + submitTestAlphaWSID + "/runs/" + sub.id,
@@ -1187,7 +1187,7 @@ func TestPlanReusesExistingActiveJobForHeadCommit(t *testing.T) {
 
 	if !strings.Contains(
 		ghMock.comments[0].Body,
-		`<td valign="top">✅ No changes</td><td valign="top"><code>#405</code></td>`,
+		`<td valign="top">✅ No changes</td><td valign="top">405</td>`,
 	) || strings.Contains(ghMock.comments[0].Body, "<details>") {
 		t.Fatalf("unexpected comment body:\n%s", ghMock.comments[0].Body)
 	}
@@ -1277,8 +1277,8 @@ func TestPlanDoesNotReuseFailedJobForHeadCommit(t *testing.T) {
 	finalBody := ghMock.comments[0].Body
 	if !strings.Contains(
 		finalBody,
-		`<td valign="top">✅ No changes</td><td valign="top"><code>#`+sub.id+"</code></td>",
-	) || strings.Contains(finalBody, "#406") {
+		`<td valign="top">✅ No changes</td><td valign="top">`+sub.id+"</td>",
+	) || strings.Contains(finalBody, ">406</td>") {
 		t.Fatalf("unexpected comment body:\n%s", finalBody)
 	}
 }
@@ -1427,7 +1427,7 @@ func TestPlanReportsCompletedWorkspaceWhileAnotherIsPending(t *testing.T) {
 		`+   resource "null_resource" "ready"`,
 		"<td><code>beta</code></td>",
 		"⏳ Pending",
-		submitTestBetaWSID + `/runs/302">View Terrakube run #302</a>`,
+		submitTestBetaWSID + `/runs/302">302</a>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q in %s", want, body)
@@ -1799,7 +1799,7 @@ func TestRenderJobCommentFormattingAndCounts(t *testing.T) {
 				"</table>\n\n<details><summary><code>app-prod</code></summary>\n\n<a href=\"",
 				`/runs/41">View Terrakube run #41</a>` + "\n\n```diff\n",
 				"📥 import:72&emsp;🟢 +1&emsp;🟡 ~2&emsp;🔴 <strong>-3</strong>",
-				`/runs/41">View Terrakube run #41</a></td></tr>`,
+				`/runs/41">41</a></td></tr>`,
 				`<td valign="top">✅ No changes</td>`,
 			} {
 				if !strings.Contains(rendered, want) {

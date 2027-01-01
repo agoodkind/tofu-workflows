@@ -159,6 +159,7 @@ func (publisher *planCheckPublisher) publishJob(
 		record.title == title &&
 		record.summary == summary &&
 		record.text == text {
+		job.checkID = record.id
 		job.checkURL = record.htmlURL
 
 		return nil
@@ -181,6 +182,7 @@ func (publisher *planCheckPublisher) publishJob(
 	}
 
 	publisher.records[job.workspaceID] = saved
+	job.checkID = saved.id
 	job.checkURL = saved.htmlURL
 
 	return nil
