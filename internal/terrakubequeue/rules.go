@@ -28,6 +28,7 @@ const (
 	dependencyRuleJSONFieldWorkspace = "json_field_workspace"
 	dependencyRuleModuleImport       = "module_import"
 	dependencyRuleProvider           = "provider"
+	dependencyRuleYAMLFieldRequires  = "yaml_field_requires"
 	hclLocalsBlockType               = "locals"
 	hclTerraformBlockType            = "terraform"
 	hclRequiredProvidersBlockType    = "required_providers"
@@ -59,6 +60,8 @@ type dependencyRule struct {
 	RequireMapped       bool                `json:"require_mapped,omitempty"`
 	Modules             map[string][]string `json:"modules,omitempty"`
 	Providers           map[string][]string `json:"providers,omitempty"`
+	DefaultValue        string              `json:"default_value,omitempty"`
+	Values              map[string][]string `json:"values,omitempty"`
 }
 
 func validDependencyRules(rules []dependencyRule, entries []Target) bool {
@@ -94,6 +97,8 @@ func (rule dependencyRule) valid(knownTargets map[string]bool) bool {
 		return rule.validModuleImportRule(knownTargets)
 	case dependencyRuleProvider:
 		return rule.validProviderRule(knownTargets)
+	case dependencyRuleYAMLFieldRequires:
+		return rule.validYAMLFieldRequiresRule(knownTargets)
 	default:
 		return false
 	}
@@ -107,7 +112,7 @@ func (rule dependencyRule) validFileRule(knownTargets map[string]bool) bool {
 	return rule.Glob == "" && rule.StripSuffix == "" && rule.Field == "" &&
 		rule.TargetRootPrefix == "" && rule.HCLLocalAttribute == "" &&
 		rule.ModulePrefix == "" && !rule.RequireMapped && len(rule.Modules) == 0 &&
-		len(rule.Providers) == 0
+		len(rule.Providers) == 0 && rule.DefaultValue == "" && len(rule.Values) == 0
 }
 
 func (rule dependencyRule) validFileGlobRule() bool {
@@ -118,7 +123,7 @@ func (rule dependencyRule) validFileGlobRule() bool {
 	return rule.File == "" && len(rule.Requires) == 0 && rule.Field == "" &&
 		rule.TargetRootPrefix == "" && rule.HCLLocalAttribute == "" &&
 		rule.ModulePrefix == "" && !rule.RequireMapped && len(rule.Modules) == 0 &&
-		len(rule.Providers) == 0
+		len(rule.Providers) == 0 && rule.DefaultValue == "" && len(rule.Values) == 0
 }
 
 func (rule dependencyRule) validJSONFieldWorkspaceRule() bool {
@@ -134,13 +139,13 @@ func (rule dependencyRule) validJSONFieldWorkspaceRule() bool {
 
 	return len(rule.Requires) == 0 && rule.Glob == "" && rule.StripSuffix == "" &&
 		rule.ModulePrefix == "" && !rule.RequireMapped && len(rule.Modules) == 0 &&
-		len(rule.Providers) == 0
+		len(rule.Providers) == 0 && rule.DefaultValue == "" && len(rule.Values) == 0
 }
 
 func (rule dependencyRule) validModuleImportRule(knownTargets map[string]bool) bool {
 	if rule.File != "" || len(rule.Requires) > 0 || rule.Glob != "" || rule.StripSuffix != "" ||
 		rule.Field != "" || rule.TargetRootPrefix != "" || rule.HCLLocalAttribute != "" ||
-		len(rule.Providers) > 0 {
+		len(rule.Providers) > 0 || rule.DefaultValue != "" || len(rule.Values) > 0 {
 		return false
 	}
 
@@ -174,7 +179,7 @@ func (rule dependencyRule) validProviderRule(knownTargets map[string]bool) bool 
 	if rule.File != "" || len(rule.Requires) > 0 || rule.Glob != "" || rule.StripSuffix != "" ||
 		rule.Field != "" || rule.TargetRootPrefix != "" || rule.HCLLocalAttribute != "" ||
 		rule.ModulePrefix != "" || rule.RequireMapped || len(rule.Modules) > 0 ||
-		len(rule.Providers) == 0 {
+		len(rule.Providers) == 0 || rule.DefaultValue != "" || len(rule.Values) > 0 {
 		return false
 	}
 
@@ -603,6 +608,8 @@ func (evaluator *dependencyRuleEvaluator) evaluateRule(
 		return evaluator.evaluateModuleImportRule(ctx, target, rule, derived)
 	case dependencyRuleProvider:
 		return nil, evaluator.evaluateProviderRule(ctx, target, rule, derived)
+	case dependencyRuleYAMLFieldRequires:
+		return evaluator.evaluateYAMLFieldRequiresRule(ctx, target, rule, derived)
 	default:
 		return nil, errRegistry
 	}
