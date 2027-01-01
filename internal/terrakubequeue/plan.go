@@ -55,7 +55,6 @@ type PlanRequest struct {
 }
 
 type planConfig struct {
-	reviewed               bool
 	baseURL                string
 	organization           string
 	planTemplate           string
@@ -156,10 +155,6 @@ func (service Service) runPlan(ctx context.Context, request PlanRequest) error {
 
 	cfg, err := service.readPlanConfig(loaded.terrakube, repository)
 	if err != nil {
-		return err
-	}
-
-	if err := service.applyReviewedPlanTemplate(ctx, github, request, &cfg); err != nil {
 		return err
 	}
 

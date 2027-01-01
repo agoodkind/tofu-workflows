@@ -138,16 +138,13 @@ type commitStep struct {
 }
 
 type submitConfig struct {
-	reviewedTemplate string
-	reviewedPlan     string
-	approval         *maintenanceApproval
-	releases         *releaseReports
-	baseURL          string
-	organization     string
-	template         string
-	dashboardURL     string
-	repository       string
-	expectedOrigin   string
+	releases       *releaseReports
+	baseURL        string
+	organization   string
+	template       string
+	dashboardURL   string
+	repository     string
+	expectedOrigin string
 }
 
 // Submit queues native Terrakube jobs with commit IDs in Git merge order for
@@ -327,14 +324,13 @@ func (service Service) optionalGitHubClient(
 
 func (service Service) submitAPIClient(cfg submitConfig, workspaceID string) apiClient {
 	return apiClient{
-		BaseURL:          cfg.baseURL,
-		Organization:     cfg.organization,
-		Workspace:        workspaceID,
-		Template:         cfg.template,
-		ReviewedTemplate: cfg.reviewedTemplate,
-		Audience:         deploymentAudience,
-		Token:            service.deps.Token,
-		Client:           service.deps.HTTPClient,
+		BaseURL:      cfg.baseURL,
+		Organization: cfg.organization,
+		Workspace:    workspaceID,
+		Template:     cfg.template,
+		Audience:     deploymentAudience,
+		Token:        service.deps.Token,
+		Client:       service.deps.HTTPClient,
 	}
 }
 
@@ -486,22 +482,14 @@ func (service Service) readSubmitConfig(fallback *TerrakubeConfig) (submitConfig
 	}
 
 	cfg := submitConfig{
-		reviewedTemplate: env(reviewedApplyEnv),
-		reviewedPlan:     env(reviewedPlanEnv),
-		baseURL:          resolveSetting(env(apiURLEnv), fallbackAPIURL),
-		organization:     resolveSetting(env(organizationIDEnv), fallbackOrgID),
-		template:         resolveSetting(env(templateIDEnv), fallbackTemplateID),
+		baseURL:      resolveSetting(env(apiURLEnv), fallbackAPIURL),
+		organization: resolveSetting(env(organizationIDEnv), fallbackOrgID),
+		template:     resolveSetting(env(templateIDEnv), fallbackTemplateID),
 		dashboardURL: strings.TrimSpace(
 			resolveSetting(env(dashboardURLEnv), fallbackDashboardURL),
 		),
 		repository:     repository,
 		expectedOrigin: githubHTTPSOrigin + repository,
-	}
-
-	if cfg.reviewedTemplate != "" && (!isCanonicalUUID(cfg.reviewedTemplate) ||
-		!isCanonicalUUID(cfg.reviewedPlan) || cfg.reviewedPlan == cfg.reviewedTemplate ||
-		cfg.template == cfg.reviewedTemplate) {
-		return submitConfig{}, errMissingAPISettings
 	}
 
 	if cfg.dashboardURL != "" && !validHTTPURL(cfg.dashboardURL) {
@@ -563,15 +551,6 @@ func (service Service) submitStep(
 
 	if len(selected) == 0 {
 		return statusReporter.update(ctx, step.head, commitStatusSuccess, statusNoWorkspacesText)
-	}
-
-	if cfg.reviewedTemplate != "" && statusReporter.client != nil {
-		cfg.approval, err = statusReporter.client.maintenanceApproval(ctx, step.head)
-		if err != nil {
-			_ = statusReporter.update(ctx, step.head, commitStatusFailure, err.Error())
-
-			return err
-		}
 	}
 
 	selected = attachAuthorizedDependencies(selected, targets)
@@ -669,7 +648,7 @@ func (service Service) submitWorkspaceCommit(
 		}, nil
 	}
 
-	jobID, err := api.submitWithReview(ctx, cfg, sha)
+	jobID, err := api.SubmitCommit(ctx, sha)
 	if err != nil {
 		slog.ErrorContext(
 			ctx,

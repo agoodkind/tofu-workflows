@@ -1,80 +1,30 @@
-# How Terrakube maintenance checks work
+# How Terrakube maintenance checks and drains work
 
-Two independent checks decide whether a change requires operator maintenance. One check inspects the structured OpenTofu plan inside Terrakube, and the other checks for a manual label on GitHub.
+Two mechanisms protect critical infrastructure during OpenTofu deployments: native Terrakube Open Policy Agent (OPA) policy evaluation on every plan, and the manual `requires-maintenance` GitHub label. When an operation must take the deployment cluster offline outside Terrakube, the `tofu-workflows maintenance` CLI drains active Jobs, verifies recovery, and resumes dispatch.
 
-## Automatic plan check
+## Native Terrakube OPA policy evaluation
 
-After OpenTofu builds a plan, Terrakube converts that plan into JSON and sends it to `tofu-workflows maintenance inspect`. The inspector treats unknown changes inside protected workspaces as unsafe and allows only changes it can prove are safe.
+After OpenTofu produces `plan.json`, Terrakube's in-runner OPA engine evaluates every policy set attached to that workspace before apply begins. Policy rules live in Git and run inside Terrakube rather than inside shell hooks.
 
-```mermaid
-flowchart TD
-    Start["Saved OpenTofu plan (JSON)"] --> Protected{"Workspace in protected list?"}
-    Protected -->|No| Allow["Allow"]
-    Protected -->|Yes| Valid{"Valid non-errored JSON plan?"}
-    Valid -->|No| Fail["Fail check"]
-    Valid -->|Yes| Loop["Check each resource change"]
-    Loop --> DataNoop{"Data source or no-op?"}
-    DataNoop -->|Yes| Skip1["Skip"]
-    DataNoop -->|No| Download{"In-place pveguest_download update?"}
-    Download -->|Yes| Skip2["Skip"]
-    Download -->|No| IsVM{"Proxmox VM resource?"}
-    IsVM -->|No| FlagRole["Flag with workspace role"]
-    IsVM -->|Yes| KnownVM{"VM ID in protected guest map?"}
-    KnownVM -->|No| FlagUnknown["Flag to verify VM"]
-    KnownVM -->|Yes| TagsOnly{"In-place tags-only update?"}
-    TagsOnly -->|Yes| Skip3["Skip"]
-    TagsOnly -->|No| MemoryChange{"In-place memory update?"}
-    MemoryChange -->|Yes| FlagRestart["Flag for restart risk"]
-    MemoryChange -->|No| FlagVM["Flag to verify VM"]
-```
+Terrakube policy enforcement outcomes:
 
-The inspector checks which workspace runs the plan. For example, a schedule in `terrakube-deployments` runs automatically. A schedule in `terrakube-workspaces` triggers a maintenance warning even when it schedules an ordinary application.
+| Enforcement level | Terrakube status | Pull request behavior in `tofu-workflows` | Post-merge apply behavior |
+| --- | --- | --- | --- |
+| `advisory` | `completed` (warnings logged) | Reports plan diff normally | Applies automatically |
+| `soft_mandatory` | `waitingApproval` | Settles preview immediately, posts `Policy Evaluation` output and a direct Terrakube approval link, and displays the maintenance banner | Waits in Terrakube until an authorized override team member selects Approve with an audit justification |
+| `hard_mandatory` | `failed` | Fails the workspace check with policy output | Blocks apply without override |
 
-Protected workspaces and the infrastructure they control:
-
-| Workspace | Protected role |
-| --- | --- |
-| `vp6670` | Infrastructure hypervisor |
-| `vp6670-infra` | Infrastructure virtual machines |
-| `proxmox-access-vp6670` | Hypervisor access |
-| `kubernetes-infra-collingwood` | Infrastructure cluster |
-| `secrets-service` | OpenBao |
-| `secrets-config` | Workspace credentials |
-| `terrakube-service` | Terrakube and its database |
-| `terrakube-workspaces` | Terrakube scheduling |
-
-For any protected workspace, the inspector parses the JSON plan and rejects malformed or errored input so a broken plan cannot bypass the check. It then applies one rule to each planned resource change.
-
-Per-resource classification rules inside a protected workspace:
-
-| Planned change | Inspector decision | Reason |
-| --- | --- | --- |
-| Read-only data lookup or `no-op` resource | Skip | OpenTofu does not change live infrastructure. |
-| In-place update on `pveguest_download` | Skip | Routine file downloads on the guest do not stop the VM. |
-| In-place update on VM `129`, `130`, or `131` that changes only `tags` | Skip | Proxmox updates VM tags without restarting the guest. |
-| In-place update on VM `129`, `130`, or `131` that changes `memory` | Flag | Proxmox can restart that VM to apply the new memory size. |
-| Any other change to a Proxmox VM, or a VM ID missing from the guest map | Flag | The inspector requires an operator to verify VM power, placement, and networking. |
-| Any other create, update, replace, or delete inside a protected workspace | Flag | The change can interrupt the service that the workspace owns. |
-
-When the inspector flags at least one resource, it prints each affected resource, identifies the dependent service, and prints the operator maintenance steps. The pull request comment renderer also places a top-level maintenance banner above the workspace table whenever any workspace prints those notices. The inspector exit code depends on the configured mode.
-
-Mode behavior when the inspector flags a resource:
-
-| Mode | Exit code | Effect on Terrakube |
-| --- | ---: | --- |
-| `report` | `0` | Terrakube prints the warning in the plan output and PR comment without stopping the run. |
-| `enforce` | `1` | Terrakube fails the plan step before saving the plan for apply. |
+For example, in an online store, updating a monitoring agent on a payment server passes `soft_mandatory` dependency checks automatically, while resizing memory on that payment server pauses in `waitingApproval` so an operator can drain active runs before approving.
 
 ## Manual GitHub label check
 
-An operator can also add the `requires-maintenance` label to any pull request. During the GitHub plan job, `tofu-workflows` checks for that label, places a maintenance banner above the workspace table, marks the PR comment heading, and fails the `Plan` status check until an operator removes the label. Removing that label does not disable the automatic check when the organization runs in `enforce` mode.
+An operator can add the `requires-maintenance` label (configured via `TERRAKUBE_MAINTENANCE_LABEL`) to any pull request. During `tofu-workflows` plan previews, that label adds a maintenance banner above the workspace table and fails the `Plan` check until an operator removes the label.
 
-## Review a false positive
+## Offline operator drain commands
 
-After reviewing every affected workspace, the repository owner can add `maintenance-false-positive` to request a new plan. Terrakube prints maintenance warnings and continues. Destruction checks and `requires-maintenance` still block the pull request.
+When maintenance stops Terrakube itself (such as a hypervisor reboot or offline cluster recovery), an operator controls the Kubernetes `terrakube-maintenance` admission ConfigMap from an independent machine with four subcommands:
 
-Keep the label on merged pull requests. Search GitHub for `is:pr is:merged label:maintenance-false-positive` to count those pull requests. Each pull request counts once, even when several workspaces report warnings.
-
-Remove the label to restore enforcement. After a push, remove and reapply the label only after reviewing the new plan. Apply checks the exact merge, the owner's label event before merge, and a successful report plan for each workspace at the final pull request commit. The exception covers all changes in each qualifying workspace, including drift that Terrakube detects during apply.
-
-To enable this option, configure separate report templates for preview and apply. Pass `TERRAKUBE_REVIEWED_PLAN_TEMPLATE_ID` to the preview workflow, and pass both `TERRAKUBE_REVIEWED_PLAN_TEMPLATE_ID` and `TERRAKUBE_REVIEWED_APPLY_TEMPLATE_ID` to the apply queue. Keep the workspace default template in enforce mode.
+- `tofu-workflows maintenance begin` records active Terrakube Jobs in `allowed`, transitions the gate from `draining` to `paused` once active Jobs exit, and probes admission with a dry-run Job to confirm new Jobs block.
+- `tofu-workflows maintenance status` prints the active phase and active Job IDs.
+- `tofu-workflows maintenance verify` checks node and core pod readiness, runs a `maintenance-canary` Job, and marks the gate `verified` after `TERRAKUBE_VERIFIED_CHANGE` matches the maintenance record.
+- `tofu-workflows maintenance resume` clears ConfigMap `terrakube-maintenance` and deletes the local maintenance record file.
