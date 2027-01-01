@@ -18,6 +18,10 @@ const (
 	verify               operation = "verify"
 	resume               operation = "resume"
 	inspectArgs                    = 3
+	policyStrict                   = "strict"
+	policyAdditive                 = "additive"
+	modeReport                     = "report"
+	modeEnforce                    = "enforce"
 )
 
 var errRecordPath = errors.New(
@@ -36,19 +40,58 @@ func NewCmd() *cobra.Command {
 		Use:   "maintenance",
 		Short: "Check plans and coordinate Terrakube maintenance",
 	}
+
+	var workspace, policyName, mode, safeUpdatesRaw string
+
 	check := &cobra.Command{
-		Use:   "inspect <workspace> <policy-base64> <report|enforce>",
+		Use:   "inspect [flags]",
 		Short: "Read a JSON plan from standard input",
-		Args:  cobra.ExactArgs(inspectArgs),
+		Args:  cobra.MaximumNArgs(inspectArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			raw, err := base64.StdEncoding.DecodeString(args[1])
-			if err != nil || (args[2] != "report" && args[2] != "enforce") {
+			hasFlags := workspace != "" || policyName != "" || mode != "" || safeUpdatesRaw != ""
+			if len(args) == inspectArgs && !hasFlags {
+				raw, err := base64.StdEncoding.DecodeString(args[1])
+				if err != nil || (args[2] != modeReport && args[2] != modeEnforce) {
+					return errInvalid
+				}
+
+				return inspect(
+					raw,
+					args[0],
+					cmd.InOrStdin(),
+					cmd.OutOrStdout(),
+					args[2] == modeEnforce,
+				)
+			}
+
+			if len(args) != 0 || (mode != modeReport && mode != modeEnforce) {
 				return errInvalid
 			}
 
-			return inspect(raw, args[0], cmd.InOrStdin(), cmd.OutOrStdout(), args[2] == "enforce")
+			safeUpdates, err := parseSafeUpdates(safeUpdatesRaw)
+			if err != nil {
+				return err
+			}
+
+			return inspectGeneric(
+				workspace,
+				policyName,
+				safeUpdates,
+				cmd.InOrStdin(),
+				cmd.OutOrStdout(),
+				mode == modeEnforce,
+			)
 		},
 	}
+	check.Flags().StringVar(&workspace, "workspace", "", "Workspace name for maintenance output")
+	check.Flags().StringVar(&policyName, "policy", "", "Generic policy mode: strict or additive")
+	check.Flags().StringVar(&mode, "mode", "", "Execution mode: report or enforce")
+	check.Flags().StringVar(
+		&safeUpdatesRaw,
+		"safe-updates",
+		"",
+		"Optional base64-encoded JSON map of resource types to allowed in-place update attributes",
+	)
 	root.AddCommand(check)
 
 	for _, verb := range []operation{statusCommand, begin, verify, resume} {

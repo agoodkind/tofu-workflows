@@ -3,11 +3,13 @@ package maintenance
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -35,7 +37,10 @@ type plan struct {
 	Planned   json.RawMessage `json:"planned_values"`
 }
 
-const updateAction = "update"
+const (
+	createAction = "create"
+	updateAction = "update"
+)
 
 var (
 	errUnsafe  = errors.New("complete maintenance outside Terrakube before applying this change")
@@ -60,14 +65,46 @@ func inspect(raw []byte, workspace string, input io.Reader, output io.Writer, en
 		return nil
 	}
 
-	var proposed plan
-	decoder = json.NewDecoder(input)
-	decoder.UseNumber()
-	if decoder.Decode(&proposed) != nil || !strings.HasPrefix(proposed.Format, "1.") ||
-		proposed.Errored ||
-		decoder.Decode(new(json.RawMessage)) != io.EOF ||
-		(proposed.Resources == nil && proposed.Planned == nil) {
+	return inspectPlan(
+		workspace,
+		input,
+		output,
+		enforce,
+		func(item resource) string { return item.risk(role, rules.Guests) },
+	)
+}
+
+func inspectGeneric(
+	workspace string,
+	policyMode string,
+	safeUpdates map[string][]string,
+	input io.Reader,
+	output io.Writer,
+	enforce bool,
+) error {
+	if workspace == "" || (policyMode != policyStrict && policyMode != policyAdditive) {
 		return errInvalid
+	}
+
+	return inspectPlan(
+		workspace,
+		input,
+		output,
+		enforce,
+		func(item resource) string { return item.genericRisk(policyMode, safeUpdates) },
+	)
+}
+
+func inspectPlan(
+	workspace string,
+	input io.Reader,
+	output io.Writer,
+	enforce bool,
+	classify func(resource) string,
+) error {
+	proposed, err := parsePlan(input)
+	if err != nil {
+		return err
 	}
 
 	blocked := false
@@ -77,7 +114,7 @@ func inspect(raw []byte, workspace string, input io.Reader, output io.Writer, en
 			continue
 		}
 
-		reason := item.risk(role, rules.Guests)
+		reason := classify(item)
 		if reason == "" {
 			continue
 		}
@@ -98,6 +135,114 @@ func inspect(raw []byte, workspace string, input io.Reader, output io.Writer, en
 	}
 
 	return nil
+}
+
+func parsePlan(input io.Reader) (plan, error) {
+	var proposed plan
+	decoder := json.NewDecoder(input)
+	decoder.UseNumber()
+	if decoder.Decode(&proposed) != nil || !strings.HasPrefix(proposed.Format, "1.") ||
+		proposed.Errored ||
+		decoder.Decode(new(json.RawMessage)) != io.EOF ||
+		(proposed.Resources == nil && proposed.Planned == nil) {
+		return plan{}, errInvalid
+	}
+
+	return proposed, nil
+}
+
+func parseSafeUpdates(encoded string) (map[string][]string, error) {
+	if encoded == "" {
+		return nil, nil
+	}
+
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, errInvalid
+	}
+
+	var parsed map[string][]string
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if decoder.Decode(&parsed) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+		return nil, errInvalid
+	}
+
+	for resourceType, attrs := range parsed {
+		if strings.TrimSpace(resourceType) == "" || len(attrs) == 0 {
+			return nil, errInvalid
+		}
+
+		hasWildcard := slices.Contains(attrs, "*")
+		if hasWildcard && len(attrs) > 1 {
+			return nil, errInvalid
+		}
+
+		for _, attr := range attrs {
+			if strings.TrimSpace(attr) == "" {
+				return nil, errInvalid
+			}
+		}
+	}
+
+	return parsed, nil
+}
+
+func (item resource) genericRisk(policyMode string, safeUpdates map[string][]string) string {
+	action := strings.Join(item.Change.Actions, ",")
+	if policyMode == policyAdditive && action == createAction {
+		return ""
+	}
+
+	if action == updateAction {
+		if allowed, ok := safeUpdates[item.Type]; ok && allowedUpdate(item, allowed) {
+			return ""
+		}
+	}
+
+	return fmt.Sprintf("The %s operation requires operator maintenance before applying.", action)
+}
+
+func allowedUpdate(item resource, allowed []string) bool {
+	if len(allowed) == 1 && allowed[0] == "*" {
+		return true
+	}
+
+	change := item.Change
+	if len(change.Before) == 0 || len(change.After) == 0 {
+		return false
+	}
+
+	allowedSet := make(map[string]bool, len(allowed))
+	for _, attr := range allowed {
+		allowedSet[attr] = true
+	}
+
+	for key, value := range change.Unknown {
+		if !allowedSet[key] && string(value) != "false" {
+			return false
+		}
+	}
+
+	for key, beforeVal := range change.Before {
+		if allowedSet[key] {
+			continue
+		}
+
+		afterVal, exists := change.After[key]
+		if !exists || !reflect.DeepEqual(beforeVal, afterVal) {
+			return false
+		}
+	}
+
+	for key := range change.After {
+		if !allowedSet[key] {
+			if _, exists := change.Before[key]; !exists {
+				return false
+			}
+		}
+	}
+
+	return true
 }
 
 func (item resource) risk(role string, guests map[string]string) string {

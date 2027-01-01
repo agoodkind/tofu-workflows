@@ -3,6 +3,7 @@ package maintenance
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -238,5 +239,231 @@ func TestDrainAndResume(t *testing.T) {
 
 	if err := perform(resume); err != nil || data != nil {
 		t.Fatalf("resume: %v", err)
+	}
+}
+
+func TestGenericInspection(t *testing.T) {
+	safeUpdates := map[string][]string{
+		"example_vm":       {"tags"},
+		"example_download": {"*"},
+	}
+
+	for _, tc := range []struct {
+		name, policy, resourceType, mode, actions, before, after, unknown string
+		safe                                                              map[string][]string
+		block                                                             bool
+	}{
+		{
+			name:         "strict blocks create",
+			policy:       policyStrict,
+			resourceType: "example_secret",
+			mode:         "managed",
+			actions:      `["create"]`,
+			after:        `{"name":"new"}`,
+			block:        true,
+		},
+		{
+			name:         "strict skips noop",
+			policy:       policyStrict,
+			resourceType: "example_secret",
+			mode:         "managed",
+			actions:      `["no-op"]`,
+			before:       `{"name":"old"}`,
+			after:        `{"name":"old"}`,
+			block:        false,
+		},
+		{
+			name:         "additive allows pure create",
+			policy:       policyAdditive,
+			resourceType: "example_secret",
+			mode:         "managed",
+			actions:      `["create"]`,
+			after:        `{"name":"new"}`,
+			block:        false,
+		},
+		{
+			name:         "additive blocks update",
+			policy:       policyAdditive,
+			resourceType: "example_secret",
+			mode:         "managed",
+			actions:      `["update"]`,
+			before:       `{"name":"old"}`,
+			after:        `{"name":"new"}`,
+			block:        true,
+		},
+		{
+			name:         "additive blocks delete",
+			policy:       policyAdditive,
+			resourceType: "example_secret",
+			mode:         "managed",
+			actions:      `["delete"]`,
+			before:       `{"name":"old"}`,
+			block:        true,
+		},
+		{
+			name:         "additive blocks replace",
+			policy:       policyAdditive,
+			resourceType: "example_secret",
+			mode:         "managed",
+			actions:      `["delete","create"]`,
+			before:       `{"name":"old"}`,
+			after:        `{"name":"new"}`,
+			block:        true,
+		},
+		{
+			name:         "safe updates allows listed attribute only",
+			policy:       policyStrict,
+			resourceType: "example_vm",
+			mode:         "managed",
+			actions:      `["update"]`,
+			before:       `{"memory":8192,"tags":["a"]}`,
+			after:        `{"memory":8192,"tags":["a","b"]}`,
+			safe:         safeUpdates,
+			block:        false,
+		},
+		{
+			name:         "safe updates blocks unlisted attribute change",
+			policy:       policyStrict,
+			resourceType: "example_vm",
+			mode:         "managed",
+			actions:      `["update"]`,
+			before:       `{"memory":8192,"tags":["a"]}`,
+			after:        `{"memory":16384,"tags":["a","b"]}`,
+			safe:         safeUpdates,
+			block:        true,
+		},
+		{
+			name:         "safe updates blocks unlisted unknown attribute",
+			policy:       policyStrict,
+			resourceType: "example_vm",
+			mode:         "managed",
+			actions:      `["update"]`,
+			before:       `{"memory":8192,"tags":["a"]}`,
+			after:        `{"memory":8192,"tags":["b"]}`,
+			unknown:      `{"memory":true}`,
+			safe:         safeUpdates,
+			block:        true,
+		},
+		{
+			name:         "safe updates wildcard allows in-place update",
+			policy:       policyStrict,
+			resourceType: "example_download",
+			mode:         "managed",
+			actions:      `["update"]`,
+			before:       `{"url":"https://a.example/1"}`,
+			after:        `{"url":"https://a.example/2"}`,
+			safe:         safeUpdates,
+			block:        false,
+		},
+		{
+			name:         "safe updates wildcard still blocks replace",
+			policy:       policyStrict,
+			resourceType: "example_download",
+			mode:         "managed",
+			actions:      `["delete","create"]`,
+			before:       `{"url":"https://a.example/1"}`,
+			after:        `{"url":"https://a.example/2"}`,
+			safe:         safeUpdates,
+			block:        true,
+		},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				before := tc.before
+				if before == "" {
+					before = "null"
+				}
+
+				after := tc.after
+				if after == "" {
+					after = "null"
+				}
+
+				unknown := tc.unknown
+				if unknown == "" {
+					unknown = "{}"
+				}
+
+				planJSON := `{"format_version":"1.2","resource_changes":[{"mode":"` + tc.mode +
+					`","type":"` + tc.resourceType + `","address":"` + tc.resourceType +
+					`.target","change":{"actions":` + tc.actions + `,"before":` + before +
+					`,"after":` + after + `,"after_unknown":` + unknown + `}}]}`
+
+				for _, enforce := range []bool{false, true} {
+					var out bytes.Buffer
+					err := inspectGeneric(
+						"core-ws",
+						tc.policy,
+						tc.safe,
+						strings.NewReader(planJSON),
+						&out,
+						enforce,
+					)
+					if (err != nil && !errors.Is(err, errUnsafe)) ||
+						errors.Is(err, errUnsafe) != (tc.block && enforce) ||
+						strings.Contains(out.String(), "Maintenance required:") != tc.block {
+						t.Fatalf(
+							"inspectGeneric(enforce=%t) = %v, out=%q",
+							enforce,
+							err,
+							out.String(),
+						)
+					}
+				}
+			},
+		)
+	}
+}
+
+func TestParseSafeUpdates(t *testing.T) {
+	encode := func(raw string) string {
+		return base64.StdEncoding.EncodeToString([]byte(raw))
+	}
+
+	if parsed, err := parseSafeUpdates(""); err != nil || parsed != nil {
+		t.Fatalf("empty safe updates = %v, %v", parsed, err)
+	}
+
+	parsed, err := parseSafeUpdates(encode(`{"example_vm":["tags"],"example_dl":["*"]}`))
+	if err != nil || len(parsed) != 2 {
+		t.Fatalf("valid safe updates = %v, %v", parsed, err)
+	}
+
+	for _, bad := range []string{
+		"not-base64!!!",
+		encode(`{`),
+		encode(`{"": ["tags"]}`),
+		encode(`{"example_vm": []}`),
+		encode(`{"example_vm": ["*", "tags"]}`),
+		encode(`{"example_vm": [""]}`),
+	} {
+		if _, err := parseSafeUpdates(bad); !errors.Is(err, errInvalid) {
+			t.Fatalf("parseSafeUpdates(%q) = %v, want errInvalid", bad, err)
+		}
+	}
+}
+
+func TestInspectCommandFlags(t *testing.T) {
+	cmd := NewCmd()
+	planJSON := `{"format_version":"1.2","resource_changes":[{"mode":"managed","type":"example_vm","address":"example_vm.main","change":{"actions":["update"],"before":{"memory":4096,"tags":["a"]},"after":{"memory":4096,"tags":["b"]}}}]}`
+	encoded := base64.StdEncoding.EncodeToString([]byte(`{"example_vm":["tags"]}`))
+
+	cmd.SetIn(strings.NewReader(planJSON))
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{
+		"inspect",
+		"--workspace",
+		"core-ws",
+		"--policy",
+		"strict",
+		"--mode",
+		"enforce",
+		"--safe-updates",
+		encoded,
+	})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("inspect flag command failed: %v (out=%q)", err, out.String())
 	}
 }
