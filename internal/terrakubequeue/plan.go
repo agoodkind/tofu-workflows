@@ -57,6 +57,9 @@ type planConfig struct {
 	organization           string
 	planTemplate           string
 	defaultTemplate        string
+	templates              map[string]TemplatePair
+	workspaceTemplates     map[string]TemplatePair
+	criticalWorkspaces     map[string]bool
 	dashboardURL           string
 	expectedOrigin         string
 	baseBranch             string
@@ -155,6 +158,8 @@ func (service Service) runPlan(ctx context.Context, request PlanRequest) error {
 	if err != nil {
 		return err
 	}
+
+	cfg.criticalWorkspaces = loaded.criticalWorkspaces
 
 	if err := service.applyReviewedPlanTemplate(ctx, github, request, &cfg); err != nil {
 		return err
@@ -260,6 +265,17 @@ func (service Service) readPlanConfig(
 		defaultTemplate: resolveSetting(env(templateIDEnv), fallbackTemplate),
 		dashboardURL:    strings.TrimSpace(resolveSetting(env(dashboardURLEnv), fallbackDashboard)),
 		expectedOrigin:  githubHTTPSOrigin + repository,
+	}
+	cfg.templates = resolveAllowedTemplates(
+		fallback,
+		cfg.defaultTemplate,
+		cfg.planTemplate,
+		strings.TrimSpace(env(reviewedPlanEnv)),
+		strings.TrimSpace(env(reviewedApplyEnv)),
+	)
+	cfg.workspaceTemplates = map[string]TemplatePair{}
+	if cfg.planTemplate == "" {
+		cfg.planTemplate = firstPlanTemplate(cfg.templates)
 	}
 
 	if cfg.dashboardURL != "" && !validHTTPURL(cfg.dashboardURL) {
@@ -380,11 +396,20 @@ func resolveMergeBase(
 }
 
 func (service Service) planAPIClient(cfg planConfig, workspaceID string) apiClient {
+	template := cfg.planTemplate
+	if pair, ok := cfg.workspaceTemplates[workspaceID]; ok {
+		if cfg.reviewed && pair.ReviewedPlan != "" {
+			template = pair.ReviewedPlan
+		} else if !cfg.reviewed || len(cfg.templates) > 1 {
+			template = pair.Plan
+		}
+	}
+
 	return apiClient{
 		BaseURL:      cfg.baseURL,
 		Organization: cfg.organization,
 		Workspace:    workspaceID,
-		Template:     cfg.planTemplate,
+		Template:     template,
 		Audience:     planAudience,
 		Token:        service.deps.Token,
 		Client:       service.deps.HTTPClient,
@@ -398,11 +423,13 @@ func (service Service) verifyPlanTargets(
 ) error {
 	for _, entry := range affected {
 		api := service.planAPIClient(cfg, entry.WorkspaceID)
-		if err := api.verifyDirectWorkspace(
+		pair, err := api.verifyDirectWorkspace(
 			ctx,
 			cfg.expectedOrigin,
-			cfg.defaultTemplate,
-		); err != nil {
+			cfg.templates,
+			cfg.criticalWorkspaces[entry.Name],
+		)
+		if err != nil {
 			slog.ErrorContext(
 				ctx,
 				"verify direct Terrakube workspace for plan",
@@ -414,6 +441,8 @@ func (service Service) verifyPlanTargets(
 
 			return fmt.Errorf("verify workspace %s: %w", entry.Name, err)
 		}
+
+		cfg.workspaceTemplates[entry.WorkspaceID] = pair
 	}
 
 	return nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
@@ -137,14 +138,18 @@ func (client githubClient) checkReviewer(
 }
 
 // Match the workspace and the final PR revision.
-func (client apiClient) reviewedWorkspace(ctx context.Context, cfg submitConfig) (bool, error) {
-	client.Template = cfg.reviewedPlan
-	jobs, err := client.lookupByComment(ctx, fmt.Sprintf(prCommentFormat, cfg.approval.number))
+func (client apiClient) reviewedWorkspace(
+	ctx context.Context,
+	approval *maintenanceApproval,
+	reviewedPlan string,
+) (bool, error) {
+	client.Template = reviewedPlan
+	jobs, err := client.lookupByComment(ctx, fmt.Sprintf(prCommentFormat, approval.number))
 	if err != nil {
 		return false, err
 	}
 
-	job, found := selectReusablePlanJob(jobs, cfg.approval.head)
+	job, found := selectReusablePlanJob(jobs, approval.head)
 
 	return found &&
 		(job.Status == reconcile.StatusCompleted || job.Status == reconcile.StatusNoChanges), nil
@@ -157,7 +162,8 @@ func (service Service) applyReviewedPlanTemplate(
 	cfg *planConfig,
 ) error {
 	template := strings.TrimSpace(service.deps.Environment(reviewedPlanEnv))
-	if template == "" {
+	hasPerTemplateReview := anyReviewedPlanTemplate(cfg.templates)
+	if template == "" && !hasPerTemplateReview {
 		return nil
 	}
 
@@ -166,11 +172,14 @@ func (service Service) applyReviewedPlanTemplate(
 		return err
 	}
 
-	if !isCanonicalUUID(template) {
-		return errMissingAPISettings
+	if template != "" {
+		if !isCanonicalUUID(template) {
+			return errMissingAPISettings
+		}
+
+		cfg.planTemplate = template
 	}
 
-	cfg.planTemplate = template
 	cfg.reviewed = true
 
 	return nil
@@ -223,14 +232,15 @@ func (client apiClient) submitWithReview(
 	cfg submitConfig,
 	sha string,
 ) (string, error) {
-	if cfg.approval != nil {
-		approved, err := client.reviewedWorkspace(ctx, cfg)
+	reviewedPlan, reviewedApply := resolveReviewedTemplatesForWorkspace(cfg, client.Workspace)
+	if cfg.approval != nil && reviewedPlan != "" && reviewedApply != "" {
+		approved, err := client.reviewedWorkspace(ctx, cfg.approval, reviewedPlan)
 		if err != nil {
 			return "", err
 		}
 
 		if approved {
-			client.Template = cfg.reviewedTemplate
+			client.Template = reviewedApply
 			slog.InfoContext(
 				ctx,
 				"Apply reviewed maintenance false positive",
@@ -245,4 +255,133 @@ func (client apiClient) submitWithReview(
 	}
 
 	return client.SubmitCommit(ctx, sha)
+}
+
+func resolveAllowedTemplates(
+	fallback *TerrakubeConfig,
+	defaultApply string,
+	defaultPlan string,
+	envReviewedPlan string,
+	envReviewedApply string,
+) map[string]TemplatePair {
+	allowed := map[string]TemplatePair{}
+	if fallback != nil && len(fallback.Templates) > 0 {
+		for _, pair := range fallback.Templates {
+			allowed[pair.Apply] = pair
+		}
+
+		return allowed
+	}
+
+	if defaultApply != "" {
+		allowed[defaultApply] = TemplatePair{
+			Apply:         defaultApply,
+			Plan:          defaultPlan,
+			ReviewedPlan:  envReviewedPlan,
+			ReviewedApply: envReviewedApply,
+		}
+	}
+
+	return allowed
+}
+
+func anyReviewedPlanTemplate(templates map[string]TemplatePair) bool {
+	for _, pair := range templates {
+		if pair.ReviewedPlan != "" {
+			return true
+		}
+	}
+
+	return false
+}
+
+func anyReviewedApplyTemplate(templates map[string]TemplatePair, fallback string) bool {
+	if fallback != "" {
+		return true
+	}
+
+	for _, pair := range templates {
+		if pair.ReviewedApply != "" {
+			return true
+		}
+	}
+
+	return false
+}
+
+func firstPlanTemplate(templates map[string]TemplatePair) string {
+	var plans []string
+
+	for _, pair := range templates {
+		if pair.Plan != "" {
+			plans = append(plans, pair.Plan)
+		}
+	}
+
+	if len(plans) == 0 {
+		return ""
+	}
+
+	slices.Sort(plans)
+
+	return plans[0]
+}
+
+func firstApplyTemplate(templates map[string]TemplatePair) string {
+	var applies []string
+
+	for _, pair := range templates {
+		if pair.Apply != "" {
+			applies = append(applies, pair.Apply)
+		}
+	}
+
+	if len(applies) == 0 {
+		return ""
+	}
+
+	slices.Sort(applies)
+
+	return applies[0]
+}
+
+func allApplyTemplates(
+	templates map[string]TemplatePair,
+	fallbackApply string,
+	fallbackReviewed string,
+) []string {
+	seen := map[string]bool{}
+	var result []string
+
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			result = append(result, id)
+		}
+	}
+
+	for _, pair := range templates {
+		add(pair.Apply)
+		add(pair.ReviewedApply)
+	}
+
+	add(fallbackApply)
+	add(fallbackReviewed)
+	slices.Sort(result)
+
+	return result
+}
+
+func resolveReviewedTemplatesForWorkspace(cfg submitConfig, workspaceID string) (string, string) {
+	if pair, ok := cfg.workspaceTemplates[workspaceID]; ok {
+		if pair.ReviewedPlan != "" && pair.ReviewedApply != "" {
+			return pair.ReviewedPlan, pair.ReviewedApply
+		}
+
+		if len(cfg.templates) > 1 {
+			return "", ""
+		}
+	}
+
+	return cfg.reviewedPlan, cfg.reviewedTemplate
 }

@@ -61,16 +61,50 @@ var (
 // such as "ftp://tf.example" or "https://api.example/v1?x=1" fail validation
 // when loading enrollments.
 type TerrakubeConfig struct {
-	APIURL         string `json:"api_url"`
-	OrganizationID string `json:"organization_id"`
-	TemplateID     string `json:"template_id"`
-	DashboardURL   string `json:"dashboard_url,omitempty"`
-	PlanTemplateID string `json:"plan_template_id,omitempty"`
+	APIURL         string         `json:"api_url"`
+	OrganizationID string         `json:"organization_id"`
+	TemplateID     string         `json:"template_id,omitempty"`
+	DashboardURL   string         `json:"dashboard_url,omitempty"`
+	PlanTemplateID string         `json:"plan_template_id,omitempty"`
+	Templates      []TemplatePair `json:"templates,omitempty"`
+}
+
+// TemplatePair links one Terrakube apply template to its paired plan template
+// and optional reviewed-override templates.
+type TemplatePair struct {
+	Apply         string `json:"apply"`
+	Plan          string `json:"plan"`
+	Protected     bool   `json:"protected,omitempty"`
+	ReviewedPlan  string `json:"reviewed_plan,omitempty"`
+	ReviewedApply string `json:"reviewed_apply,omitempty"`
+}
+
+// CriticalInfraConfig declares root workspaces and shared multi-tenant
+// services for critical-infrastructure protection checks.
+type CriticalInfraConfig struct {
+	Roots          []string `json:"roots"`
+	SharedServices []string `json:"shared_services,omitempty"`
+}
+
+func (pair TemplatePair) valid() bool {
+	if !isCanonicalUUID(pair.Apply) || !isCanonicalUUID(pair.Plan) || pair.Apply == pair.Plan {
+		return false
+	}
+
+	if pair.ReviewedPlan == "" && pair.ReviewedApply == "" {
+		return true
+	}
+
+	return pair.Protected &&
+		isCanonicalUUID(pair.ReviewedPlan) &&
+		isCanonicalUUID(pair.ReviewedApply) &&
+		pair.ReviewedPlan != pair.ReviewedApply &&
+		pair.ReviewedApply != pair.Apply &&
+		pair.ReviewedPlan != pair.Plan
 }
 
 func (cfg TerrakubeConfig) valid() bool {
-	if !validHTTPURL(cfg.APIURL) || !isCanonicalUUID(cfg.OrganizationID) ||
-		!isCanonicalUUID(cfg.TemplateID) {
+	if !validHTTPURL(cfg.APIURL) || !isCanonicalUUID(cfg.OrganizationID) {
 		return false
 	}
 
@@ -80,6 +114,23 @@ func (cfg TerrakubeConfig) valid() bool {
 
 	if cfg.PlanTemplateID != "" && !isCanonicalUUID(cfg.PlanTemplateID) {
 		return false
+	}
+
+	if len(cfg.Templates) == 0 {
+		return isCanonicalUUID(cfg.TemplateID)
+	}
+
+	if cfg.TemplateID != "" && !isCanonicalUUID(cfg.TemplateID) {
+		return false
+	}
+
+	seenApply := make(map[string]bool, len(cfg.Templates))
+	for _, pair := range cfg.Templates {
+		if !pair.valid() || seenApply[pair.Apply] {
+			return false
+		}
+
+		seenApply[pair.Apply] = true
 	}
 
 	return true
@@ -101,16 +152,19 @@ func validHTTPURL(raw string) bool {
 }
 
 type registry struct {
-	Version         int              `json:"version"`
-	Terrakube       *TerrakubeConfig `json:"terrakube,omitempty"`
-	DependencyRules []dependencyRule `json:"dependency_rules,omitempty"`
-	Apps            []application    `json:"apps"`
+	Version         int                  `json:"version"`
+	Terrakube       *TerrakubeConfig     `json:"terrakube,omitempty"`
+	CriticalInfra   *CriticalInfraConfig `json:"critical_infra,omitempty"`
+	DependencyRules []dependencyRule     `json:"dependency_rules,omitempty"`
+	Apps            []application        `json:"apps"`
 }
 
 type enrollment struct {
-	terrakube *TerrakubeConfig
-	apps      []application
-	targets   []Target
+	terrakube          *TerrakubeConfig
+	criticalInfra      *CriticalInfraConfig
+	criticalWorkspaces map[string]bool
+	apps               []application
+	targets            []Target
 }
 type application struct {
 	Name        string          `json:"name"`
@@ -126,16 +180,17 @@ type releaseAdapter struct {
 
 // Target identifies an enrolled deployment workspace.
 type Target struct {
-	Name            string   `json:"name"`
-	Root            string   `json:"root"`
-	WorkspaceID     string   `json:"workspace_id,omitempty"`
-	Branch          string   `json:"promotion_branch,omitempty"`
-	Environment     string   `json:"environment,omitempty"`
-	Enabled         *bool    `json:"enabled"`
-	Shared          []string `json:"shared_inputs"`
-	DependsOn       []string `json:"depends_on"`
-	ReleaseManifest string   `json:"release_manifest,omitempty"`
-	ReleaseMode     string   `json:"release_mode,omitempty"`
+	Name             string   `json:"name"`
+	Root             string   `json:"root"`
+	WorkspaceID      string   `json:"workspace_id,omitempty"`
+	Branch           string   `json:"promotion_branch,omitempty"`
+	Environment      string   `json:"environment,omitempty"`
+	Enabled          *bool    `json:"enabled"`
+	Shared           []string `json:"shared_inputs"`
+	DependsOn        []string `json:"depends_on"`
+	RuntimeDependsOn []string `json:"runtime_depends_on,omitempty"`
+	ReleaseManifest  string   `json:"release_manifest,omitempty"`
+	ReleaseMode      string   `json:"release_mode,omitempty"`
 }
 
 func validRepoPath(value string) bool {
@@ -175,13 +230,27 @@ func (entry Target) valid(requireDependsOn bool) bool {
 		shared[input] = true
 	}
 
-	return entry.validDependencies()
+	return entry.validDependencies() && entry.validRuntimeDependencies()
 }
 
 func (entry Target) validDependencies() bool {
 	seen := make(map[string]bool, len(entry.DependsOn))
 
 	for _, dependency := range entry.DependsOn {
+		if !slug.MatchString(dependency) || dependency == entry.Name || seen[dependency] {
+			return false
+		}
+
+		seen[dependency] = true
+	}
+
+	return true
+}
+
+func (entry Target) validRuntimeDependencies() bool {
+	seen := make(map[string]bool, len(entry.RuntimeDependsOn))
+
+	for _, dependency := range entry.RuntimeDependsOn {
 		if !slug.MatchString(dependency) || dependency == entry.Name || seen[dependency] {
 			return false
 		}
@@ -293,7 +362,97 @@ func (catalog registry) parseTargets(requireDependsOn bool) ([]Target, error) {
 		return nil, errRegistry
 	}
 
+	if !validRuntimeDependencyTargets(result) ||
+		!validCriticalInfra(catalog.CriticalInfra, result) {
+		return nil, errRegistry
+	}
+
 	return result, nil
+}
+
+func validRuntimeDependencyTargets(entries []Target) bool {
+	known := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		known[entry.Name] = true
+	}
+
+	for _, entry := range entries {
+		for _, dependency := range entry.RuntimeDependsOn {
+			if !known[dependency] {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+func validCriticalInfra(cfg *CriticalInfraConfig, entries []Target) bool {
+	if cfg == nil {
+		return true
+	}
+
+	known := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		known[entry.Name] = true
+	}
+
+	if !validWorkspaceNames(cfg.Roots, known, false) ||
+		!validWorkspaceNames(cfg.SharedServices, known, true) {
+		return false
+	}
+
+	for _, root := range cfg.Roots {
+		if slices.Contains(cfg.SharedServices, root) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func computeCriticalWorkspaces(targets []Target, cfg *CriticalInfraConfig) map[string]bool {
+	if cfg == nil {
+		return nil
+	}
+
+	byName := make(map[string]Target, len(targets))
+	for _, target := range targets {
+		byName[target.Name] = target
+	}
+
+	shared := make(map[string]bool, len(cfg.SharedServices))
+	for _, name := range cfg.SharedServices {
+		shared[name] = true
+	}
+
+	critical := make(map[string]bool, len(cfg.Roots))
+	queue := slices.Clone(cfg.Roots)
+
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		if critical[current] || shared[current] {
+			continue
+		}
+
+		critical[current] = true
+
+		entry := byName[current]
+		for _, dep := range entry.DependsOn {
+			if !critical[dep] && !shared[dep] {
+				queue = append(queue, dep)
+			}
+		}
+
+		for _, dep := range entry.RuntimeDependsOn {
+			if !critical[dep] && !shared[dep] {
+				queue = append(queue, dep)
+			}
+		}
+	}
+
+	return critical
 }
 
 func (release releaseAdapter) valid() bool {
@@ -527,7 +686,13 @@ func readEnrollmentFromCommitWithPolicy(
 		}
 	}
 
-	return enrollment{terrakube: catalog.Terrakube, apps: catalog.Apps, targets: targets}, nil
+	return enrollment{
+		terrakube:          catalog.Terrakube,
+		criticalInfra:      catalog.CriticalInfra,
+		criticalWorkspaces: computeCriticalWorkspaces(targets, catalog.CriticalInfra),
+		apps:               catalog.Apps,
+		targets:            targets,
+	}, nil
 }
 
 func validBranchName(branch string) bool {

@@ -50,6 +50,7 @@ const (
 
 type apiClient struct {
 	ReviewedTemplate string
+	LookupTemplates  []string
 	BaseURL          string
 	Organization     string
 	Workspace        string
@@ -237,6 +238,24 @@ func (client apiClient) Lookup(ctx context.Context, sha string) ([]reconcile.Job
 }
 
 func (client apiClient) listApplyJobs(ctx context.Context) ([]reconcile.Job, error) {
+	if len(client.LookupTemplates) > 0 {
+		var combined []reconcile.Job
+
+		for _, tmpl := range client.LookupTemplates {
+			queryClient := client
+			queryClient.Template = tmpl
+
+			jobs, err := queryClient.templateJobs(ctx)
+			if err != nil {
+				return nil, err
+			}
+
+			combined = append(combined, jobs...)
+		}
+
+		return combined, nil
+	}
+
 	jobs, err := client.templateJobs(ctx)
 	if err != nil || client.ReviewedTemplate == "" {
 		return jobs, err
@@ -636,8 +655,9 @@ func (client apiClient) verifyWorkspace(ctx context.Context, branch, expectedOri
 func (client apiClient) verifyDirectWorkspace(
 	ctx context.Context,
 	expectedOrigin string,
-	expectedDefaultTemplate string,
-) error {
+	allowedTemplates map[string]TemplatePair,
+	requireProtected bool,
+) (TemplatePair, error) {
 	var response envelope[resource]
 	if err := request(
 		ctx,
@@ -647,22 +667,34 @@ func (client apiClient) verifyDirectWorkspace(
 		nil,
 		&response,
 	); err != nil {
-		return err
+		return TemplatePair{}, err
 	}
 
 	workspace := response.Data.Attributes
 	if response.Data.Type != workspaceType || response.Data.ID != client.Workspace ||
 		workspace.Branch != mainBranchName ||
-		workspace.RestrictApplyToConfiguredBranch ||
-		(expectedDefaultTemplate != "" && workspace.DefaultTemplate != expectedDefaultTemplate) {
-		return errDirectWorkspacePolicy
+		workspace.RestrictApplyToConfiguredBranch {
+		return TemplatePair{}, errDirectWorkspacePolicy
 	}
 
 	if !matchesPromotionRepository(workspace.Source, expectedOrigin) {
-		return errWorkspaceSource
+		return TemplatePair{}, errWorkspaceSource
 	}
 
-	return nil
+	if len(allowedTemplates) == 0 {
+		return TemplatePair{Apply: workspace.DefaultTemplate}, nil
+	}
+
+	pair, ok := allowedTemplates[workspace.DefaultTemplate]
+	if !ok {
+		return TemplatePair{}, errDirectWorkspacePolicy
+	}
+
+	if requireProtected && !pair.Protected {
+		return TemplatePair{}, errUnprotectedCriticalWorkspace
+	}
+
+	return pair, nil
 }
 
 func matchesPromotionRepository(actual, expected string) bool {
@@ -675,14 +707,21 @@ var (
 	errMissingAPISettings = errors.New(
 		"configure organization, workspace and template UUIDs and GitHub OIDC",
 	)
-	errMissingJob            = errors.New("job API did not return a job")
-	errUnexpectedJob         = errors.New("job API returned a job outside the requested submission")
-	errWorkspacePolicy       = errors.New("workspace branch or deployment template does not match")
+	errMissingJob    = errors.New("job API did not return a job")
+	errUnexpectedJob = errors.New(
+		"job API returned a job outside the requested submission",
+	)
+	errWorkspacePolicy = errors.New(
+		"workspace branch or deployment template does not match",
+	)
 	errDirectWorkspacePolicy = errors.New(
 		"workspace must track main with the configured template and allow commit-pinned runs",
 	)
 	errWorkspaceSource = errors.New(
 		"workspace must use the GitHub repository selected by the deployment job",
+	)
+	errUnprotectedCriticalWorkspace = errors.New(
+		"critical infrastructure workspace must use a protected Terrakube template",
 	)
 )
 

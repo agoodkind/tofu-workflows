@@ -138,16 +138,19 @@ type commitStep struct {
 }
 
 type submitConfig struct {
-	reviewedTemplate string
-	reviewedPlan     string
-	approval         *maintenanceApproval
-	releases         *releaseReports
-	baseURL          string
-	organization     string
-	template         string
-	dashboardURL     string
-	repository       string
-	expectedOrigin   string
+	reviewedTemplate   string
+	reviewedPlan       string
+	approval           *maintenanceApproval
+	releases           *releaseReports
+	baseURL            string
+	organization       string
+	template           string
+	templates          map[string]TemplatePair
+	workspaceTemplates map[string]TemplatePair
+	criticalWorkspaces map[string]bool
+	dashboardURL       string
+	repository         string
+	expectedOrigin     string
 }
 
 // Submit queues native Terrakube jobs with commit IDs in Git merge order for
@@ -185,6 +188,8 @@ func (service Service) Submit(ctx context.Context, checkout, base, head string) 
 	if err != nil {
 		return err
 	}
+
+	cfg.criticalWorkspaces = loaded.criticalWorkspaces
 
 	commentPR, err := service.shouldCommentPR(ctx)
 	if err != nil {
@@ -326,12 +331,28 @@ func (service Service) optionalGitHubClient(
 }
 
 func (service Service) submitAPIClient(cfg submitConfig, workspaceID string) apiClient {
+	template := cfg.template
+	reviewedTemplate := cfg.reviewedTemplate
+	var lookupTemplates []string
+
+	if pair, ok := cfg.workspaceTemplates[workspaceID]; ok {
+		template = pair.Apply
+		if pair.ReviewedApply != "" {
+			reviewedTemplate = pair.ReviewedApply
+		} else if len(cfg.templates) > 1 {
+			reviewedTemplate = ""
+		}
+	} else if len(cfg.templates) > 1 {
+		lookupTemplates = allApplyTemplates(cfg.templates, cfg.template, cfg.reviewedTemplate)
+	}
+
 	return apiClient{
 		BaseURL:          cfg.baseURL,
 		Organization:     cfg.organization,
 		Workspace:        workspaceID,
-		Template:         cfg.template,
-		ReviewedTemplate: cfg.reviewedTemplate,
+		Template:         template,
+		ReviewedTemplate: reviewedTemplate,
+		LookupTemplates:  lookupTemplates,
 		Audience:         deploymentAudience,
 		Token:            service.deps.Token,
 		Client:           service.deps.HTTPClient,
@@ -497,6 +518,22 @@ func (service Service) readSubmitConfig(fallback *TerrakubeConfig) (submitConfig
 		repository:     repository,
 		expectedOrigin: githubHTTPSOrigin + repository,
 	}
+	var fallbackPlanTemplate string
+	if fallback != nil {
+		fallbackPlanTemplate = fallback.PlanTemplateID
+	}
+
+	cfg.templates = resolveAllowedTemplates(
+		fallback,
+		cfg.template,
+		resolveSetting(env(planTemplateIDEnv), fallbackPlanTemplate),
+		cfg.reviewedPlan,
+		cfg.reviewedTemplate,
+	)
+	cfg.workspaceTemplates = map[string]TemplatePair{}
+	if cfg.template == "" {
+		cfg.template = firstApplyTemplate(cfg.templates)
+	}
 
 	if cfg.reviewedTemplate != "" && (!isCanonicalUUID(cfg.reviewedTemplate) ||
 		!isCanonicalUUID(cfg.reviewedPlan) || cfg.reviewedPlan == cfg.reviewedTemplate ||
@@ -565,7 +602,8 @@ func (service Service) submitStep(
 		return statusReporter.update(ctx, step.head, commitStatusSuccess, statusNoWorkspacesText)
 	}
 
-	if cfg.reviewedTemplate != "" && statusReporter.client != nil {
+	if anyReviewedApplyTemplate(cfg.templates, cfg.reviewedTemplate) &&
+		statusReporter.client != nil {
 		cfg.approval, err = statusReporter.client.maintenanceApproval(ctx, step.head)
 		if err != nil {
 			_ = statusReporter.update(ctx, step.head, commitStatusFailure, err.Error())
@@ -632,6 +670,8 @@ func (service Service) submitWorkspaceCommit(
 	if err := ensureDirectWorkspaceVerified(ctx, api, cfg, entry, verified); err != nil {
 		return trackedJob{}, err
 	}
+
+	api = service.submitAPIClient(cfg, entry.WorkspaceID)
 
 	existing, err := api.Lookup(ctx, sha)
 	if err != nil {
@@ -738,7 +778,13 @@ func ensureDirectWorkspaceVerified(
 		return nil
 	}
 
-	if err := api.verifyDirectWorkspace(ctx, cfg.expectedOrigin, cfg.template); err != nil {
+	pair, err := api.verifyDirectWorkspace(
+		ctx,
+		cfg.expectedOrigin,
+		cfg.templates,
+		cfg.criticalWorkspaces[entry.Name],
+	)
+	if err != nil {
 		slog.ErrorContext(
 			ctx,
 			"verify direct Terrakube workspace",
@@ -749,6 +795,10 @@ func ensureDirectWorkspaceVerified(
 		)
 
 		return fmt.Errorf("verify workspace %s: %w", entry.Name, err)
+	}
+
+	if cfg.workspaceTemplates != nil {
+		cfg.workspaceTemplates[entry.WorkspaceID] = pair
 	}
 
 	verified[entry.WorkspaceID] = true
