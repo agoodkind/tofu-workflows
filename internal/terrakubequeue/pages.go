@@ -1,6 +1,7 @@
 package terrakubequeue
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -45,7 +46,8 @@ func renderCommentsWithDetails(
 		first += summary + "\n\n"
 	}
 
-	tableStart, err := renderTemplate("tableStart", "")
+	showChecks := slices.ContainsFunc(jobs, func(job trackedJob) bool { return job.checkID != 0 })
+	tableStart, err := renderTemplate("tableStart", showChecks)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +62,7 @@ func renderCommentsWithDetails(
 	size := len(first) + len(tableStart) + len(tableEnd)
 
 	for _, job := range jobs {
-		row, err := workspaceRow(job, kind, dashboardURL, orgID)
+		row, err := workspaceRow(job, kind, dashboardURL, orgID, showChecks)
 		if err != nil {
 			return nil, err
 		}

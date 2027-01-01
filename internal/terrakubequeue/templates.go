@@ -46,7 +46,7 @@ type continuationLink struct {
 }
 
 type templateInput interface {
-	string | int | headingData | planFailure | destroyWarning | []dependencyWarning |
+	string | bool | int | headingData | planFailure | destroyWarning | []dependencyWarning |
 		maintenanceWarning | continuationLink | rowData | detailsHeader
 }
 

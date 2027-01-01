@@ -183,8 +183,12 @@ func TestPlanCheckPublisherLifecycleAndReuse(t *testing.T) {
 	}
 
 	body := strings.Join(pages, "\n")
-	if !strings.Contains(body, jobs[0].checkURL) ||
-		!strings.Contains(body, "/runs/101") ||
+	if !strings.Contains(body, `<th>GitHub Check</th><th>Terrakube Run</th>`) ||
+		!strings.Contains(
+			body,
+			`<a href="https://github.com/example/configuration/runs/1">1</a>`,
+		) ||
+		!strings.Contains(body, `/runs/101">101</a>`) ||
 		strings.Contains(body, "<details>") {
 		t.Fatalf("expected compact comment with both links and no details blocks, got:\n%s", body)
 	}
