@@ -9,6 +9,8 @@ import (
 	"github.com/agoodkind/tofu-workflows/internal/terrakubequeue/reconcile"
 )
 
+const policyStepKeyword = "policy"
+
 func (polling jobPolling) refresh(
 	ctx context.Context,
 	client apiClient,
@@ -41,7 +43,7 @@ func (polling jobPolling) refresh(
 		}
 
 		plan := &polling.plans[index]
-		if polling.applies == nil && !isTerminalStatus(job.status) {
+		if polling.applies == nil && !isPlanSettledStatus(job.status) {
 			continue
 		}
 
@@ -98,7 +100,9 @@ func (stream *jobStreamer) updateStep(
 		return nil
 	}
 
-	if !isStepDone(step, isTerminalStatus(job.status)) {
+	settled := isTerminalStatus(job.status) ||
+		(kind == runKindPlan && job.status == reconcile.StatusWaitingApproval)
+	if !isStepDone(step, settled) {
 		row.status = reconcile.StatusRunning
 
 		return nil
@@ -142,11 +146,97 @@ func (stream *jobStreamer) updateStep(
 	if kind == runKindPlan {
 		row.counts = extractPlanCounts(row.status, cleaned)
 		row.output = trimPlanOutput(cleaned)
-	} else {
-		row.counts = extractApplyCounts(row.status, cleaned)
-		row.output = trimApplyOutput(cleaned)
-		row.stateFailure = stateFailureNotice(row.status, cleaned)
+
+		return stream.appendPolicyOutput(ctx, client, steps, job, row)
 	}
 
+	row.counts = extractApplyCounts(row.status, cleaned)
+	row.output = trimApplyOutput(cleaned)
+	row.stateFailure = stateFailureNotice(row.status, cleaned)
+
 	return nil
+}
+
+func (stream *jobStreamer) appendPolicyOutput(
+	ctx context.Context,
+	client apiClient,
+	steps []jobStep,
+	job trackedJob,
+	row *trackedJob,
+) error {
+	if job.status != reconcile.StatusWaitingApproval && !isFailureStatus(job.status) {
+		return nil
+	}
+
+	policyOutput, err := stream.readPolicyOutput(ctx, client, steps, job)
+	if err != nil || policyOutput == "" {
+		return err
+	}
+
+	if row.output == "" {
+		row.output = policyOutput
+
+		return nil
+	}
+
+	row.output += "\n\n--- Policy evaluation ---\n" + policyOutput
+
+	return nil
+}
+
+func (stream *jobStreamer) readPolicyOutput(
+	ctx context.Context,
+	client apiClient,
+	steps []jobStep,
+	job trackedJob,
+) (string, error) {
+	var parts []string
+
+	for _, step := range steps {
+		if !strings.Contains(strings.ToLower(step.Name), policyStepKeyword) {
+			continue
+		}
+
+		if strings.EqualFold(step.Status, stepStatusNotExecuted) ||
+			strings.EqualFold(step.Status, stepStatusPending) {
+			continue
+		}
+
+		key := job.jobID + stepKeySeparator + step.ID
+		cleaned, ok := stream.finished[key]
+		if !ok {
+			raw, err := client.readStepOutput(ctx, job.jobID, step.ID)
+			if err != nil {
+				slog.ErrorContext(
+					ctx,
+					"read Terrakube policy step",
+					"job",
+					job.jobID,
+					"step",
+					step.Name,
+					"err",
+					err,
+				)
+
+				return "", fmt.Errorf(
+					"read policy step %s for %s job %s: %w",
+					step.Name,
+					job.workspaceName,
+					job.jobID,
+					err,
+				)
+			}
+
+			cleaned = strings.TrimSpace(stripANSI(raw))
+			if cleaned != "" {
+				stream.finished[key] = cleaned
+			}
+		}
+
+		if cleaned != "" {
+			parts = append(parts, cleaned)
+		}
+	}
+
+	return strings.Join(parts, "\n\n"), nil
 }
