@@ -31,13 +31,17 @@ type resource struct {
 }
 
 type plan struct {
-	Format    string          `json:"format_version"`
-	Errored   bool            `json:"errored"`
-	Resources []resource      `json:"resource_changes"`
-	Planned   json.RawMessage `json:"planned_values"`
+	Format        string                  `json:"format_version"`
+	Errored       bool                    `json:"errored"`
+	Resources     []resource              `json:"resource_changes"`
+	Planned       json.RawMessage         `json:"planned_values"`
+	OutputChanges map[string]outputChange `json:"output_changes"`
+	Configuration *planConfiguration      `json:"configuration"`
 }
 
 const (
+	dataMode     = "data"
+	noOpAction   = "no-op"
 	createAction = "create"
 	updateAction = "update"
 )
@@ -86,13 +90,54 @@ func inspectGeneric(
 		return errInvalid
 	}
 
-	return inspectPlan(
-		workspace,
-		input,
-		output,
-		enforce,
-		func(item resource) string { return item.genericRisk(policyMode, safeUpdates) },
-	)
+	proposed, err := parsePlan(input)
+	if err != nil {
+		return err
+	}
+
+	scope := resolveCriticalScope(proposed)
+	blocked := false
+	if scope.tampered {
+		blocked = true
+		fmt.Fprintf(
+			output,
+			"Maintenance required: output.%s in %s. "+
+				"Changing the critical resource declaration requires operator maintenance before applying.\n",
+			criticalResourcesOutput,
+			workspace,
+		)
+	}
+
+	for _, item := range proposed.Resources {
+		if item.Mode == dataMode || strings.Join(item.Change.Actions, ",") == noOpAction {
+			continue
+		}
+
+		if !scope.includes(item.Address) {
+			continue
+		}
+
+		reason := item.genericRisk(policyMode, safeUpdates)
+		if reason == "" {
+			continue
+		}
+
+		blocked = true
+		fmt.Fprintf(output, "Maintenance required: %s in %s. %s\n", item.Address, workspace, reason)
+	}
+
+	if blocked {
+		fmt.Fprintln(
+			output,
+			"Run tofu-workflows maintenance begin from the operator machine. Wait for active runs to finish. "+
+				"Apply the reviewed change outside Terrakube. Run tofu-workflows maintenance verify before resume.",
+		)
+		if enforce {
+			return errUnsafe
+		}
+	}
+
+	return nil
 }
 
 func inspectPlan(
@@ -110,7 +155,7 @@ func inspectPlan(
 	blocked := false
 
 	for _, item := range proposed.Resources {
-		if item.Mode == "data" || strings.Join(item.Change.Actions, ",") == "no-op" {
+		if item.Mode == dataMode || strings.Join(item.Change.Actions, ",") == noOpAction {
 			continue
 		}
 

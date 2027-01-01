@@ -467,3 +467,88 @@ func TestInspectCommandFlags(t *testing.T) {
 		t.Fatalf("inspect flag command failed: %v (out=%q)", err, out.String())
 	}
 }
+
+func TestCriticalResourceGraphScope(t *testing.T) {
+	baseConfig := `"configuration":{"root_module":{` +
+		`"outputs":{"maintenance_critical_resources":{"expression":{"references":["module.vm"]}}},` +
+		`"resources":[` +
+		`{"address":"linux_file.vm_network","mode":"managed"},` +
+		`{"address":"terraform_data.mail","mode":"managed"}` +
+		`],` +
+		`"module_calls":{` +
+		`"vm":{"depends_on":["linux_file.vm_network"],"module":{"resources":[{"address":"example_vm.this","mode":"managed"}]}},` +
+		`"base":{"depends_on":["module.vm"],"module":{"resources":[{"address":"example_file.motd","mode":"managed"}]}}` +
+		`}}}`
+
+	for _, tc := range []struct {
+		name          string
+		address       string
+		actions       string
+		outputChanges string
+		block         bool
+	}{
+		{
+			name:    "unrelated resource delete is allowed",
+			address: "terraform_data.mail",
+			actions: `["delete"]`,
+			block:   false,
+		},
+		{
+			name:    "downstream module replace is allowed",
+			address: `module.base["infra-k3s-1"].example_file.motd`,
+			actions: `["delete","create"]`,
+			block:   false,
+		},
+		{
+			name:    "critical module resource update is blocked",
+			address: `module.vm["infra-k3s-1"].example_vm.this`,
+			actions: `["update"]`,
+			block:   true,
+		},
+		{
+			name:    "transitive upstream dependency delete is blocked",
+			address: "linux_file.vm_network",
+			actions: `["delete"]`,
+			block:   true,
+		},
+		{
+			name:          "tampering with critical output is blocked",
+			address:       "terraform_data.mail",
+			actions:       `["no-op"]`,
+			outputChanges: `,"output_changes":{"maintenance_critical_resources":{"actions":["update"]}}`,
+			block:         true,
+		},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				rawAddr, err := json.Marshal(tc.address)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				planJSON := `{"format_version":"1.2",` + baseConfig + tc.outputChanges +
+					`,"resource_changes":[{"mode":"managed","type":"example_res","address":` +
+					string(rawAddr) + `,"change":{"actions":` + tc.actions + `}}]}`
+
+				var out bytes.Buffer
+				inspectErr := inspectGeneric(
+					"vp6670-infra",
+					policyStrict,
+					nil,
+					strings.NewReader(planJSON),
+					&out,
+					true,
+				)
+				if errors.Is(inspectErr, errUnsafe) != tc.block {
+					t.Fatalf(
+						"inspectGeneric() = %v (want block=%t), out=%q",
+						inspectErr,
+						tc.block,
+						out.String(),
+					)
+				}
+			},
+		)
+	}
+}
