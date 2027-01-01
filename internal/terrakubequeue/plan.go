@@ -30,6 +30,9 @@ var (
 	errInvalidPRNumber        = errors.New("pull request number must be a positive integer")
 	errMissingWait            = errors.New("polling wait function is required")
 	errTerrakubeRunFailed     = errors.New("one or more Terrakube runs did not succeed")
+	errPolicyApprovalRequired = errors.New(
+		"one or more Terrakube plans are waiting for policy override approval",
+	)
 	errDestructivePlanBlocked = errors.New(
 		"plan destroys resources without the allow-destroy label",
 	)
@@ -586,7 +589,7 @@ func (service Service) publishAndFinishPRPlans(
 		return err
 	}
 
-	heading, gates, result, err := service.evaluatePlanOutcome(ctx, comment, headTargets, jobs)
+	heading, gates, result, err := service.evaluatePlanOutcome(ctx, comment, cfg, headTargets, jobs)
 	if err != nil {
 		return err
 	}
@@ -629,10 +632,11 @@ func (service Service) publishAndFinishPRPlans(
 func (service Service) evaluatePlanOutcome(
 	ctx context.Context,
 	comment *planComment,
+	cfg planConfig,
 	headTargets []Target,
 	jobs []trackedJob,
 ) (string, planGateState, error, error) {
-	result := failedJobsError(ctx, jobs)
+	result := errors.Join(failedJobsError(ctx, jobs), waitingApprovalJobsError(ctx, cfg, jobs))
 	var gates planGateState
 	heading := planCommentHeading
 	if result == nil {
@@ -722,9 +726,10 @@ func (service Service) pollTrackedJobs(
 
 	streamer.announceJobs(baseClient.Organization, dashboardURL, jobs)
 	streamer.flushInitialJobs(ctx, baseClient, jobs)
+	planOnly := polling.applies == nil
 
 	for {
-		pendingCount, err := countPendingJobs(ctx, jobs)
+		pendingCount, err := countPendingJobsForMode(ctx, jobs, planOnly)
 		if err != nil {
 			return err
 		}
@@ -753,7 +758,13 @@ func (service Service) pollTrackedJobs(
 			return fmt.Errorf("wait for Terrakube jobs: %w", err)
 		}
 
-		if err := service.pollActiveJobsOnce(ctx, baseClient, jobs, streamer); err != nil {
+		if err := service.pollActiveJobsOnceForMode(
+			ctx,
+			baseClient,
+			jobs,
+			streamer,
+			planOnly,
+		); err != nil {
 			return err
 		}
 
@@ -767,8 +778,18 @@ func (service Service) pollActiveJobsOnce(
 	jobs []trackedJob,
 	streamer *jobStreamer,
 ) error {
+	return service.pollActiveJobsOnceForMode(ctx, baseClient, jobs, streamer, false)
+}
+
+func (service Service) pollActiveJobsOnceForMode(
+	ctx context.Context,
+	baseClient apiClient,
+	jobs []trackedJob,
+	streamer *jobStreamer,
+	planOnly bool,
+) error {
 	for index := range jobs {
-		if jobs[index].jobID == "" || isTerminalStatus(jobs[index].status) {
+		if jobs[index].jobID == "" || isSettledForMode(jobs[index].status, planOnly) {
 			continue
 		}
 
@@ -806,10 +827,14 @@ func (service Service) pollActiveJobsOnce(
 }
 
 func countPendingJobs(ctx context.Context, jobs []trackedJob) (int, error) {
+	return countPendingJobsForMode(ctx, jobs, false)
+}
+
+func countPendingJobsForMode(ctx context.Context, jobs []trackedJob, planOnly bool) (int, error) {
 	pending := 0
 
 	for _, job := range jobs {
-		if job.jobID == "" || isTerminalStatus(job.status) {
+		if job.jobID == "" || isSettledForMode(job.status, planOnly) {
 			continue
 		}
 
@@ -840,6 +865,52 @@ func countPendingJobs(ctx context.Context, jobs []trackedJob) (int, error) {
 	}
 
 	return pending, nil
+}
+
+func isSettledForMode(status reconcile.Status, planOnly bool) bool {
+	if planOnly {
+		return isPlanSettledStatus(status)
+	}
+
+	return isTerminalStatus(status)
+}
+
+func waitingApprovalJobsError(ctx context.Context, cfg planConfig, jobs []trackedJob) error {
+	var waiting []string
+
+	for _, job := range jobs {
+		if job.status != reconcile.StatusWaitingApproval {
+			continue
+		}
+
+		entry := job.failureSummary()
+		if runURL := formatRunURL(
+			cfg.dashboardURL,
+			cfg.organization,
+			job.workspaceID,
+			job.jobID,
+		); runURL != "" {
+			entry += " (" + runURL + ")"
+		}
+
+		waiting = append(waiting, entry)
+	}
+
+	if len(waiting) == 0 {
+		return nil
+	}
+
+	summary := strings.Join(waiting, ", ")
+	slog.WarnContext(
+		ctx,
+		"Terrakube plan paused for policy override approval",
+		"workspaces",
+		summary,
+		"err",
+		errPolicyApprovalRequired,
+	)
+
+	return fmt.Errorf("%w: %s", errPolicyApprovalRequired, summary)
 }
 
 func failedJobsError(ctx context.Context, jobs []trackedJob) error {

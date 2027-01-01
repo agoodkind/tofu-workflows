@@ -141,6 +141,10 @@ func isTerminalStatus(status reconcile.Status) bool {
 	}
 }
 
+func isPlanSettledStatus(status reconcile.Status) bool {
+	return isTerminalStatus(status) || status == reconcile.StatusWaitingApproval
+}
+
 func isFailureStatus(status reconcile.Status) bool {
 	switch status {
 	case reconcile.StatusFailed, reconcile.StatusCancelled, reconcile.StatusRejected:
