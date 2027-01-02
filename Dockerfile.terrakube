@@ -11,9 +11,10 @@ FROM docker.io/azbuilder/executor:2.35.0-beta.7@sha256:d17420e6c0cd4f1f1a3dfa305
 FROM --platform=$BUILDPLATFORM docker.io/library/eclipse-temurin:27-jdk@sha256:aa7488aba88894cbf34bd8f278353741e7382aaa8e53599a21b74dde45bf5351 AS state-path
 WORKDIR /build
 COPY --from=executor /workspace/BOOT-INF/ ./BOOT-INF/
-COPY terrakube/ClusterStatePathService.java terrakube/ClusterStatePathTest.java ./
-RUN javac --release 21 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d . ClusterStatePathService.java ClusterStatePathTest.java
+COPY terrakube/ClusterStatePathService.java terrakube/ClusterStatePathTest.java terrakube/GracefulShutdownDrain.java terrakube/GracefulShutdownDrainTest.java ./
+RUN javac --release 21 -cp 'BOOT-INF/classes:BOOT-INF/lib/*' -d . ClusterStatePathService.java ClusterStatePathTest.java GracefulShutdownDrain.java GracefulShutdownDrainTest.java
 RUN java -cp '.:BOOT-INF/classes:BOOT-INF/lib/*' test.ClusterStatePathTest
+RUN java -cp '.:BOOT-INF/classes:BOOT-INF/lib/*' test.GracefulShutdownDrainTest
 
 FROM github-cli AS maintenance
 WORKDIR /build
