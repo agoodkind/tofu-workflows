@@ -11,7 +11,7 @@ Terrakube policy enforcement outcomes:
 | Enforcement level | Terrakube status | Pull request behavior in `tofu-workflows` | Post-merge apply behavior |
 | --- | --- | --- | --- |
 | `advisory` | `completed` (warnings logged) | Reports plan diff normally | Applies automatically |
-| `soft_mandatory` | `waitingApproval` | Settles preview immediately, posts `Policy Evaluation` output and a direct Terrakube approval link, and displays the maintenance banner | Waits in Terrakube until an authorized override team member selects Approve with an audit justification |
+| `soft_mandatory` | `waitingApproval` | Settles preview immediately, posts `Policy Evaluation` output and the maintenance banner, and passes the pull request `Plan` check | Waits in Terrakube until an authorized override team member selects Approve with an audit justification |
 | `hard_mandatory` | `failed` | Fails the workspace check with policy output | Blocks apply without override |
 
 For example, in an online store, updating a monitoring agent on a payment server passes `soft_mandatory` dependency checks automatically, while resizing memory on that payment server pauses in `waitingApproval` so an operator can drain active runs before approving.

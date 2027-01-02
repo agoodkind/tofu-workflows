@@ -2819,14 +2819,14 @@ func TestRenderPlanResultsMaintenanceBanner(t *testing.T) {
 			rendered := pages[0]
 			bannerIdx := strings.Index(
 				rendered,
-				"This pull request requires operator maintenance before merging.",
+				"Merging this pull request will pause the post-merge apply for operator maintenance.",
 			)
 			tableIdx := strings.Index(rendered, "<table>")
 			if bannerIdx < 0 || tableIdx < 0 || bannerIdx > tableIdx {
 				t.Fatalf("expected maintenance banner before workspace table:\n%s", rendered)
 			}
 
-			if !strings.Contains(rendered, "Policy checks paused: `payments-cluster`.") {
+			if !strings.Contains(rendered, "Policy checks flagged: `payments-cluster`.") {
 				t.Fatalf("expected affected workspace in banner:\n%s", rendered)
 			}
 		},

@@ -99,27 +99,71 @@ func TestWaitingApprovalSettlesPRPlanAndCapturesPolicyOutput(t *testing.T) {
 		t.Fatalf("plan output missing policy output: %q", jobs[0].output)
 	}
 
+	if !jobs[0].counts.hasCounts || jobs[0].counts.change != 1 {
+		t.Fatalf("counts = %+v, want hasCounts=true change=1", jobs[0].counts)
+	}
+
 	cfg := planConfig{
 		dashboardURL: "https://dashboard.tf.example",
 		organization: submitTestOrgID,
 	}
-	waitErr := waitingApprovalJobsError(t.Context(), cfg, jobs)
-	if !errors.Is(waitErr, errPolicyApprovalRequired) ||
-		!strings.Contains(waitErr.Error(), "runs/401") {
-		t.Fatalf("waitingApprovalJobsError() = %v", waitErr)
+
+	heading, gates, outcomeErr, fatalErr := NewService(Dependencies{
+		Environment: func(string) string { return "" },
+	}).evaluatePlanOutcome(
+		t.Context(),
+		&planComment{},
+		cfg,
+		nil,
+		jobs,
+	)
+	if fatalErr != nil || outcomeErr != nil {
+		t.Fatalf(
+			"evaluatePlanOutcome() = (%q, %+v, %v, %v), want nil errors",
+			heading,
+			gates,
+			outcomeErr,
+			fatalErr,
+		)
 	}
 
 	status, conclusion := planCheckStatus(&jobs[0], planGateState{}, true)
-	if status != workflowCompletedStatus || conclusion != checkConclusionFailure {
-		t.Fatalf("planCheckStatus = (%q, %q), want completed/failure", status, conclusion)
+	if status != workflowCompletedStatus || conclusion != checkConclusionSuccess {
+		t.Fatalf("planCheckStatus = (%q, %q), want completed/success", status, conclusion)
+	}
+
+	destructiveJob := jobs[0]
+	destructiveJob.counts = resourceCounts{hasCounts: true, destroy: 1}
+	blockedStatus, blockedConclusion := planCheckStatus(
+		&destructiveJob,
+		planGateState{destroyBlocked: true},
+		true,
+	)
+	if blockedStatus != workflowCompletedStatus || blockedConclusion != checkConclusionFailure {
+		t.Fatalf(
+			"destructive waitingApproval planCheckStatus = (%q, %q), want completed/failure",
+			blockedStatus,
+			blockedConclusion,
+		)
 	}
 
 	publisher := newPlanCheckPublisher(githubClient{}, 42, "abc", cfg, true)
 	title, summary, _ := publisher.formatOutput(&jobs[0], planGateState{}, true)
 	if title != summaryWaitingApproval ||
 		!strings.Contains(summary, "runs/401") ||
-		!strings.Contains(summary, "Policy check paused this plan in Terrakube") {
+		!strings.Contains(summary, "Policy check flagged this plan in Terrakube") {
 		t.Fatalf("formatOutput = title=%q summary=%q", title, summary)
+	}
+
+	pages, err := renderPlanResults(heading, "abcdef1234567890", cfg, jobs, false, nil)
+	if err != nil {
+		t.Fatalf("renderPlanResults() error = %v", err)
+	}
+
+	if len(pages) == 0 ||
+		!strings.Contains(pages[0], "Merging this pull request will pause the post-merge apply") ||
+		!strings.Contains(pages[0], "`secrets-protected`") {
+		t.Fatalf("renderPlanResults() missing maintenance warning: %q", strings.Join(pages, "\n"))
 	}
 
 	applyPending, err := countPendingJobs(t.Context(), jobs)

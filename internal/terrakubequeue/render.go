@@ -239,12 +239,11 @@ func extractCountsForStatus(
 	switch status {
 	case reconcile.StatusNoChanges:
 		return resourceCounts{hasCounts: true}
-	case reconcile.StatusCompleted:
+	case reconcile.StatusCompleted, reconcile.StatusWaitingApproval:
 		return parseResourceCounts(pattern, cleanedOutput)
 	case reconcile.StatusPending,
 		reconcile.StatusQueue,
 		reconcile.StatusRunning,
-		reconcile.StatusWaitingApproval,
 		reconcile.StatusApproved,
 		reconcile.StatusFailed,
 		reconcile.StatusCancelled,
