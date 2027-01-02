@@ -239,12 +239,11 @@ func extractCountsForStatus(
 	switch status {
 	case reconcile.StatusNoChanges:
 		return resourceCounts{hasCounts: true}
-	case reconcile.StatusCompleted:
+	case reconcile.StatusCompleted, reconcile.StatusWaitingApproval:
 		return parseResourceCounts(pattern, cleanedOutput)
 	case reconcile.StatusPending,
 		reconcile.StatusQueue,
 		reconcile.StatusRunning,
-		reconcile.StatusWaitingApproval,
 		reconcile.StatusApproved,
 		reconcile.StatusFailed,
 		reconcile.StatusCancelled,
@@ -422,21 +421,11 @@ func coupledDestroyWarning(pairs []coupledDestroyPair) (string, error) {
 	return renderTemplate("coupledWarning", dependencies)
 }
 
-func hasMaintenanceNotice(output string) bool {
-	for line := range strings.SplitSeq(output, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "Maintenance required:") {
-			return true
-		}
-	}
-
-	return false
-}
-
 func maintenanceWorkspaces(jobs []trackedJob) []string {
 	var names []string
 
 	for _, job := range jobs {
-		if hasMaintenanceNotice(job.output) {
+		if job.status == reconcile.StatusWaitingApproval {
 			names = append(names, job.workspaceName)
 		}
 	}
@@ -473,11 +462,6 @@ func renderPlanResults(
 	maintenanceNotice, err := maintenanceBanner(jobs, cfg.manualMaintenanceLabel)
 	if err != nil {
 		return nil, err
-	}
-
-	if cfg.reviewed && cfg.manualMaintenanceLabel == "" {
-		maintenanceNotice = "> ⚠️ The repository owner marked this revision as a maintenance false positive. " +
-			"Terrakube still reports warnings. A new commit requires fresh approval.\n\n"
 	}
 
 	first += maintenanceNotice
@@ -590,16 +574,6 @@ func workspaceOutput(job trackedJob, kind runKind) (string, string) {
 
 	if kind == runKindPlan && !isFailureStatus(job.status) {
 		changes := planChanges(job.output)
-		var notices strings.Builder
-
-		for line := range strings.SplitSeq(job.output, "\n") {
-			if strings.HasPrefix(line, "Maintenance required:") ||
-				strings.HasPrefix(line, "Run tofu-workflows maintenance begin") {
-				notices.WriteString("\n" + line)
-			}
-		}
-
-		changes += notices.String()
 		if changes != "" {
 			return changes, codeFenceLangDiff
 		}

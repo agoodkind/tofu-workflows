@@ -22,12 +22,17 @@
 
 {{end}}
 {{define "maintenanceWarning" -}}
+{{- if .Label -}}
 > ⚠️ **This pull request requires operator maintenance before merging.**{{"  "}}
-{{- if .Workspaces}}
-> Affected workspaces: {{range $i, $name := .Workspaces}}{{if $i}}, {{end}}`{{$name}}`{{end}}. Run `tofu-workflows maintenance begin` from the operator machine, wait for active runs to finish, apply the reviewed change outside Terrakube, and run `tofu-workflows maintenance verify` before `resume`.
-{{- else}}
-> This pull request has the `{{.Label}}` label. Complete operator maintenance and remove the label before merging.
-{{- end}} Read [maintenance.md](https://github.com/agoodkind/tofu-workflows/blob/main/docs/maintenance.md) for the full procedure.
+> This pull request has the `{{.Label}}` label. Complete operator maintenance and remove the label before merging. Read [maintenance.md](https://github.com/agoodkind/tofu-workflows/blob/main/docs/maintenance.md) for the full procedure.
+{{- end}}
+{{- if and .Label .Workspaces}}
+
+{{end -}}
+{{- if .Workspaces -}}
+> ⚠️ **Merging this pull request will pause the post-merge apply for operator maintenance.**{{"  "}}
+> Policy checks flagged: {{range $i, $name := .Workspaces}}{{if $i}}, {{end}}`{{$name}}`{{end}}. Review the policy evaluation output in Terrakube and follow the linked maintenance procedure before approving the post-merge apply. Read [maintenance.md](https://github.com/agoodkind/tofu-workflows/blob/main/docs/maintenance.md) for the full procedure.
+{{- end}}
 
 {{end}}
 

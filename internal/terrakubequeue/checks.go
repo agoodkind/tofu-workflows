@@ -331,7 +331,7 @@ func planCheckStatus(job *trackedJob, gates planGateState, final bool) (string, 
 		return workflowCompletedStatus, checkConclusionCancel
 	}
 
-	if isFailureStatus(job.status) || (final && job.status == reconcile.StatusWaitingApproval) {
+	if isFailureStatus(job.status) {
 		return workflowCompletedStatus, checkConclusionFailure
 	}
 
@@ -404,8 +404,8 @@ func (publisher *planCheckPublisher) formatOutput(
 		} else if job.status == reconcile.StatusWaitingApproval {
 			summaryParts = append(
 				summaryParts,
-				"Policy check paused this plan in Terrakube. "+
-					"Review the policy output and submit an override in Terrakube if approved.",
+				"Policy check flagged this plan in Terrakube. "+
+					"Review the policy output and follow the maintenance procedure before approving the post-merge apply.",
 			)
 		}
 	}

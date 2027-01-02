@@ -2706,17 +2706,12 @@ func TestPlanDestructiveGateRequiresAllowDestroyLabel(t *testing.T) {
 			"PR triggers destroy",
 		)
 
-		template := testPlanTemplateID
-		if slices.Contains(labels, reviewedLabel) {
-			template = submitTestDisabledWSID
-		}
-
 		tkMock := newMockTerrakubeHTTP(testPlanOIDCToken)
 		tkMock.addJob(&mockTerrakubeJob{
 			id:          "406",
 			workspaceID: submitTestAlphaWSID,
 			comments:    "pr-42",
-			templateID:  template,
+			templateID:  testPlanTemplateID,
 			commitID:    prHead,
 			statuses:    []reconcile.Status{reconcile.StatusCompleted},
 			steps:       []jobStep{{ID: testPlanStepUUID, Name: "Plan", Status: "completed"}},
@@ -2734,9 +2729,7 @@ func TestPlanDestructiveGateRequiresAllowDestroyLabel(t *testing.T) {
 		defer ghServer.Close()
 
 		env := map[string]string{
-			reviewedPlanEnv:     submitTestDisabledWSID,
 			githubRepositoryEnv: submitTestRepoName,
-			githubActorEnv:      "example",
 			githubAuthEnv:       testGitHubToken,
 			githubAPIURLEnv:     ghServer.URL,
 			apiURLEnv:           tkServer.URL + "/api/v1",
@@ -2762,28 +2755,11 @@ func TestPlanDestructiveGateRequiresAllowDestroyLabel(t *testing.T) {
 				Head:     prHead,
 				Branch:   testPRFeatureBranch,
 				PRNumber: testPRNumber,
-				Action:   labeledEventAction,
-				Label:    reviewedLabel,
 			},
 		)
 
 		return err, ghMock.commentBodies
 	}
-
-	t.Run(
-		"maintenance approval preserves the destroy gate",
-		func(t *testing.T) {
-			err, comments := runCase(t, []string{reviewedLabel})
-			if !errors.Is(err, errDestructivePlanBlocked) || len(comments) != 1 ||
-				!strings.Contains(comments[0], "maintenance false positive") {
-				t.Fatalf(
-					"expected maintenance notice and blocked destroy, got %v %v",
-					err,
-					comments,
-				)
-			}
-		},
-	)
 
 	t.Run(
 		"blocks when label is absent",
@@ -2822,23 +2798,16 @@ func TestPlanDestructiveGateRequiresAllowDestroyLabel(t *testing.T) {
 func TestRenderPlanResultsMaintenanceBanner(t *testing.T) {
 	sha := "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
 	cfg := planConfig{dashboardURL: testDashboardURL, organization: submitTestOrgID}
-	noticeOutput := "OpenTofu will perform the following actions:\n" +
-		"  ~ resource \"helm_release\" \"terrakube\" {}\n" +
-		"Plan: 0 to add, 1 to change, 0 to destroy.\n" +
-		"Maintenance required: helm_release.terrakube in terrakube-service. The update operation can affect Terrakube and its database.\n" +
-		"Run tofu-workflows maintenance begin from the operator machine.\n"
-
 	t.Run(
-		"shows banner above workspace table in report mode",
+		"shows banner above workspace table when OPA policy pauses a plan",
 		func(t *testing.T) {
 			jobs := []trackedJob{
 				{
-					workspaceName: "terrakube-service",
+					workspaceName: "payments-cluster",
 					workspaceID:   submitTestAlphaWSID,
 					jobID:         "51",
-					status:        reconcile.StatusCompleted,
-					counts:        extractPlanCounts(reconcile.StatusCompleted, noticeOutput),
-					output:        noticeOutput,
+					status:        reconcile.StatusWaitingApproval,
+					output:        "Plan: 0 to add, 1 to change, 0 to destroy.\n\nPolicy evaluation:\nsoft_mandatory violation\n",
 				},
 			}
 
@@ -2850,48 +2819,15 @@ func TestRenderPlanResultsMaintenanceBanner(t *testing.T) {
 			rendered := pages[0]
 			bannerIdx := strings.Index(
 				rendered,
-				"This pull request requires operator maintenance before merging.",
+				"Merging this pull request will pause the post-merge apply for operator maintenance.",
 			)
 			tableIdx := strings.Index(rendered, "<table>")
 			if bannerIdx < 0 || tableIdx < 0 || bannerIdx > tableIdx {
 				t.Fatalf("expected maintenance banner before workspace table:\n%s", rendered)
 			}
 
-			if !strings.Contains(rendered, "Affected workspaces: `terrakube-service`.") {
+			if !strings.Contains(rendered, "Policy checks flagged: `payments-cluster`.") {
 				t.Fatalf("expected affected workspace in banner:\n%s", rendered)
-			}
-		},
-	)
-
-	t.Run(
-		"shows banner above workspace table in enforce mode when plan fails",
-		func(t *testing.T) {
-			jobs := []trackedJob{
-				{
-					workspaceName: "terrakube-service",
-					workspaceID:   submitTestAlphaWSID,
-					jobID:         "52",
-					status:        reconcile.StatusFailed,
-					output:        noticeOutput,
-				},
-			}
-
-			pages, err := renderPlanResults(planCommentHeading, sha, cfg, jobs, false, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			rendered := pages[0]
-			bannerIdx := strings.Index(
-				rendered,
-				"This pull request requires operator maintenance before merging.",
-			)
-			tableIdx := strings.Index(rendered, "<table>")
-			if bannerIdx < 0 || tableIdx < 0 || bannerIdx > tableIdx {
-				t.Fatalf(
-					"expected maintenance banner before workspace table on failed plan:\n%s",
-					rendered,
-				)
 			}
 		},
 	)

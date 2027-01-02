@@ -30,9 +30,6 @@ var (
 	errInvalidPRNumber        = errors.New("pull request number must be a positive integer")
 	errMissingWait            = errors.New("polling wait function is required")
 	errTerrakubeRunFailed     = errors.New("one or more Terrakube runs did not succeed")
-	errPolicyApprovalRequired = errors.New(
-		"one or more Terrakube plans are waiting for policy override approval",
-	)
 	errDestructivePlanBlocked = errors.New(
 		"plan destroys resources without the allow-destroy label",
 	)
@@ -55,7 +52,6 @@ type PlanRequest struct {
 }
 
 type planConfig struct {
-	reviewed               bool
 	baseURL                string
 	organization           string
 	planTemplate           string
@@ -156,10 +152,6 @@ func (service Service) runPlan(ctx context.Context, request PlanRequest) error {
 
 	cfg, err := service.readPlanConfig(loaded.terrakube, repository)
 	if err != nil {
-		return err
-	}
-
-	if err := service.applyReviewedPlanTemplate(ctx, github, request, &cfg); err != nil {
 		return err
 	}
 
@@ -636,7 +628,8 @@ func (service Service) evaluatePlanOutcome(
 	headTargets []Target,
 	jobs []trackedJob,
 ) (string, planGateState, error, error) {
-	result := errors.Join(failedJobsError(ctx, jobs), waitingApprovalJobsError(ctx, cfg, jobs))
+	logWaitingApprovalPlans(ctx, cfg, jobs)
+	result := failedJobsError(ctx, jobs)
 	var gates planGateState
 	heading := planCommentHeading
 	if result == nil {
@@ -875,7 +868,7 @@ func isSettledForMode(status reconcile.Status, planOnly bool) bool {
 	return isTerminalStatus(status)
 }
 
-func waitingApprovalJobsError(ctx context.Context, cfg planConfig, jobs []trackedJob) error {
+func logWaitingApprovalPlans(ctx context.Context, cfg planConfig, jobs []trackedJob) {
 	var waiting []string
 
 	for _, job := range jobs {
@@ -897,20 +890,16 @@ func waitingApprovalJobsError(ctx context.Context, cfg planConfig, jobs []tracke
 	}
 
 	if len(waiting) == 0 {
-		return nil
+		return
 	}
 
 	summary := strings.Join(waiting, ", ")
 	slog.WarnContext(
 		ctx,
-		"Terrakube plan paused for policy override approval",
+		"Terrakube plan flagged soft-mandatory policy override for post-merge apply",
 		"workspaces",
 		summary,
-		"err",
-		errPolicyApprovalRequired,
 	)
-
-	return fmt.Errorf("%w: %s", errPolicyApprovalRequired, summary)
 }
 
 func failedJobsError(ctx context.Context, jobs []trackedJob) error {
