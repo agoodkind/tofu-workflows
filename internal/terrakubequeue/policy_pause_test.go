@@ -175,3 +175,75 @@ func TestWaitingApprovalSettlesPRPlanAndCapturesPolicyOutput(t *testing.T) {
 		)
 	}
 }
+
+func TestRejectStalePlanJobsRejectsOnlyPlanTemplateWaitingApproval(t *testing.T) {
+	var rejected []string
+
+	client := apiClient{
+		BaseURL:      "https://api.tf.example/api/v1",
+		Organization: submitTestOrgID,
+		Workspace:    submitTestAlphaWSID,
+		Template:     submitTestTemplateID,
+		Token: func(_ context.Context, _ string) (string, error) {
+			return "token", nil
+		},
+		Client: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch {
+				case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/job"):
+					filter := req.URL.Query().Get(jobFilterParameter)
+					if !strings.Contains(filter, "templateReference=="+testPlanTemplateID) ||
+						!strings.Contains(filter, "status==waitingApproval") {
+						t.Fatalf("unexpected job filter = %q", filter)
+					}
+
+					body := `{"data":[` +
+						`{"type":"job","id":"4276","attributes":{"status":"waitingApproval","templateReference":"` +
+						testPlanTemplateID +
+						`"},"relationships":{"workspace":{"data":{"type":"workspace","id":"` +
+						submitTestAlphaWSID + `"}}}},` +
+						`{"type":"job","id":"4296","attributes":{"status":"waitingApproval","templateReference":"` +
+						submitTestTemplateID +
+						`"},"relationships":{"workspace":{"data":{"type":"workspace","id":"` +
+						submitTestAlphaWSID + `"}}}}` +
+						`]}`
+
+					return jsonResponse(http.StatusOK, body), nil
+				case req.Method == http.MethodPatch && strings.HasSuffix(req.URL.Path, "/job/4276"):
+					raw, err := io.ReadAll(req.Body)
+					if err != nil {
+						t.Fatalf("read PATCH body: %v", err)
+					}
+
+					if !strings.Contains(string(raw), `"status":"rejected"`) {
+						t.Fatalf("PATCH body = %s, want rejected status", raw)
+					}
+
+					rejected = append(rejected, "4276")
+
+					return &http.Response{
+						StatusCode: http.StatusNoContent,
+						Body:       io.NopCloser(strings.NewReader("")),
+					}, nil
+				default:
+					t.Fatalf("unexpected request: %s %s", req.Method, req.URL.String())
+
+					return nil, nil
+				}
+			}),
+		},
+	}
+
+	if err := rejectStalePlanJobs(
+		t.Context(),
+		client,
+		testPlanTemplateID,
+		"secrets-config",
+	); err != nil {
+		t.Fatalf("rejectStalePlanJobs() error = %v", err)
+	}
+
+	if len(rejected) != 1 || rejected[0] != "4276" {
+		t.Fatalf("rejected = %v, want [4276]", rejected)
+	}
+}

@@ -142,6 +142,7 @@ type submitConfig struct {
 	baseURL        string
 	organization   string
 	template       string
+	planTemplate   string
 	dashboardURL   string
 	repository     string
 	expectedOrigin string
@@ -473,11 +474,12 @@ func (service Service) readSubmitConfig(fallback *TerrakubeConfig) (submitConfig
 		return submitConfig{}, errSubmitRepository
 	}
 
-	var fallbackAPIURL, fallbackOrgID, fallbackTemplateID, fallbackDashboardURL string
+	var fallbackAPIURL, fallbackOrgID, fallbackTemplateID, fallbackPlanTemplateID, fallbackDashboardURL string
 	if fallback != nil {
 		fallbackAPIURL = fallback.APIURL
 		fallbackOrgID = fallback.OrganizationID
 		fallbackTemplateID = fallback.TemplateID
+		fallbackPlanTemplateID = fallback.PlanTemplateID
 		fallbackDashboardURL = fallback.DashboardURL
 	}
 
@@ -485,6 +487,7 @@ func (service Service) readSubmitConfig(fallback *TerrakubeConfig) (submitConfig
 		baseURL:      resolveSetting(env(apiURLEnv), fallbackAPIURL),
 		organization: resolveSetting(env(organizationIDEnv), fallbackOrgID),
 		template:     resolveSetting(env(templateIDEnv), fallbackTemplateID),
+		planTemplate: resolveSetting(env(planTemplateIDEnv), fallbackPlanTemplateID),
 		dashboardURL: strings.TrimSpace(
 			resolveSetting(env(dashboardURLEnv), fallbackDashboardURL),
 		),
@@ -629,6 +632,12 @@ func (service Service) submitWorkspaceCommit(
 	}
 
 	if reusable, ok := selectReusableSubmitJob(existing); ok {
+		if reusable.Status == reconcile.StatusPending {
+			if err := rejectStalePlanJobs(ctx, api, cfg.planTemplate, entry.Name); err != nil {
+				return trackedJob{}, err
+			}
+		}
+
 		slog.InfoContext(
 			ctx,
 			"Terrakube job already submitted",
@@ -646,6 +655,10 @@ func (service Service) submitWorkspaceCommit(
 			jobID:         reusable.ID,
 			status:        reusable.Status,
 		}, nil
+	}
+
+	if err := rejectStalePlanJobs(ctx, api, cfg.planTemplate, entry.Name); err != nil {
+		return trackedJob{}, err
 	}
 
 	jobID, err := api.SubmitCommit(ctx, sha)
@@ -681,6 +694,64 @@ func (service Service) submitWorkspaceCommit(
 		jobID:         jobID,
 		status:        reconcile.StatusPending,
 	}, nil
+}
+
+func rejectStalePlanJobs(
+	ctx context.Context,
+	api apiClient,
+	planTemplateID string,
+	workspaceName string,
+) error {
+	if planTemplateID == "" || planTemplateID == api.Template {
+		return nil
+	}
+
+	stale, err := api.listWaitingApprovalPlanJobs(ctx, planTemplateID)
+	if err != nil {
+		slog.ErrorContext(
+			ctx,
+			"list stale plan-only waitingApproval jobs",
+			"workspace",
+			workspaceName,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("list stale plan jobs for %s: %w", workspaceName, err)
+	}
+
+	rejected := make([]string, 0, len(stale))
+	for _, job := range stale {
+		if err := api.rejectJob(ctx, job.ID); err != nil {
+			slog.ErrorContext(
+				ctx,
+				"reject stale plan-only waitingApproval job",
+				"workspace",
+				workspaceName,
+				"job",
+				job.ID,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("reject stale plan job %s for %s: %w", job.ID, workspaceName, err)
+		}
+
+		rejected = append(rejected, job.ID)
+	}
+
+	if len(rejected) > 0 {
+		slog.InfoContext(
+			ctx,
+			"rejected stale plan-only waitingApproval jobs before apply",
+			"workspace",
+			workspaceName,
+			"jobs",
+			strings.Join(rejected, ","),
+		)
+	}
+
+	return nil
 }
 
 func selectReusableSubmitJob(jobs []reconcile.Job) (reconcile.Job, bool) {
