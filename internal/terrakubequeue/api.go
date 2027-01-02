@@ -32,6 +32,7 @@ const (
 	jobFilterParameter       = "filter[job]"
 	jobFilterFormat          = "workspace.id==%s;comments==%s;templateReference==%s"
 	workspaceJobFilterFormat = "workspace.id==%s;templateReference==%s"
+	waitingJobFilterFormat   = "workspace.id==%s;templateReference==%s;status==%s"
 	acceptHeader             = "Accept"
 	contentTypeHeader        = "Content-Type"
 	authorizationHeader      = "Authorization"
@@ -131,6 +132,16 @@ type envelope[T resource | []resource] struct {
 	Data T `json:"data"`
 }
 
+type jobStatusPatch struct {
+	Type       string     `json:"type"`
+	ID         string     `json:"id"`
+	Attributes attributes `json:"attributes"`
+}
+
+type jobStatusPatchEnvelope struct {
+	Data jobStatusPatch `json:"data"`
+}
+
 func request[T resource | []resource](
 	ctx context.Context,
 	client apiClient,
@@ -185,6 +196,10 @@ func request[T resource | []resource](
 		)
 	}
 
+	if output == nil || res.StatusCode == http.StatusNoContent {
+		return nil
+	}
+
 	if err := json.NewDecoder(res.Body).Decode(output); err != nil {
 		return fmt.Errorf("decode job API response: %w", err)
 	}
@@ -237,6 +252,88 @@ func (client apiClient) Lookup(ctx context.Context, sha string) ([]reconcile.Job
 
 func (client apiClient) listApplyJobs(ctx context.Context) ([]reconcile.Job, error) {
 	return client.templateJobs(ctx)
+}
+
+func (client apiClient) listWaitingApprovalPlanJobs(
+	ctx context.Context,
+	planTemplateID string,
+) ([]reconcile.Job, error) {
+	if !isCanonicalUUID(planTemplateID) || planTemplateID == client.Template {
+		return nil, nil
+	}
+
+	query := url.Values{}
+	query.Set(
+		jobFilterParameter,
+		fmt.Sprintf(
+			waitingJobFilterFormat,
+			client.Workspace,
+			planTemplateID,
+			reconcile.StatusWaitingApproval,
+		),
+	)
+
+	var response envelope[[]resource]
+	if err := request(
+		ctx,
+		client,
+		http.MethodGet,
+		jobQueryPrefix+query.Encode(),
+		nil,
+		&response,
+	); err != nil {
+		return nil, err
+	}
+
+	jobs := make([]reconcile.Job, 0, len(response.Data))
+	for _, record := range response.Data {
+		if record.Type != jobType || !validJobID(record.ID) ||
+			record.Attributes.Template != planTemplateID ||
+			record.Attributes.Status != reconcile.StatusWaitingApproval ||
+			record.Relationships.Workspace.Data.ID != client.Workspace {
+			continue
+		}
+
+		jobs = append(
+			jobs,
+			reconcile.Job{
+				ID:     record.ID,
+				Status: record.Attributes.Status,
+				Commit: resolveApplyJobCommit(record.Attributes),
+			},
+		)
+	}
+
+	return jobs, nil
+}
+
+func (client apiClient) rejectJob(ctx context.Context, jobID string) error {
+	if !validJobID(jobID) {
+		return errUnexpectedJob
+	}
+
+	payload := jobStatusPatchEnvelope{
+		Data: jobStatusPatch{
+			Type:       jobType,
+			ID:         jobID,
+			Attributes: attributes{Status: reconcile.StatusRejected},
+		},
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		slog.ErrorContext(ctx, "encode Terrakube job rejection", "job", jobID, "err", err)
+
+		return fmt.Errorf("encode job rejection: %w", err)
+	}
+
+	return request[resource](
+		ctx,
+		client,
+		http.MethodPatch,
+		fmt.Sprintf(jobByIDPathFormat, jobID),
+		bytes.NewReader(data),
+		nil,
+	)
 }
 
 func (client apiClient) templateJobs(ctx context.Context) ([]reconcile.Job, error) {
